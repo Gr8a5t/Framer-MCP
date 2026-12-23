@@ -796,12 +796,21 @@ export class StudioService {
           line.audio_base64.trim().length > 0),
     )
 
-    const engine: 'edge' | 'kokoro' | 'elevenlabs' =
+    let engine: 'edge' | 'kokoro' | 'elevenlabs' =
       options.engine === 'elevenlabs' ||
       hasConnectorAudio ||
       (!options.engine && storedKey.length > 0)
         ? 'elevenlabs'
         : options.engine ?? 'edge'
+
+    const kokoroModelPath = path.join(this.lemoRoot, 'core', 'tts', 'kokoro-v1.0.onnx')
+    const kokoroVoicesPath = path.join(this.lemoRoot, 'core', 'tts', 'voices-v1.0.bin')
+    if (
+      engine === 'kokoro' &&
+      !(fs.existsSync(kokoroModelPath) && fs.existsSync(kokoroVoicesPath))
+    ) {
+      engine = 'edge'
+    }
 
     if (engine === 'elevenlabs') {
       const elArgs = [this.elevenlabsTtsScript, linesPath, voicesDir]
