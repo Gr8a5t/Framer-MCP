@@ -21,7 +21,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev
 
-COPY lemo-opuscar ./lemo-opuscar
+ARG LEMO_OPUSCAR_COMMIT=3a7132b996be0241c1ea0ab180d519f06e6f10b6
+RUN curl -fsSL "https://codeload.github.com/lemomo-ai/lemo-opuscar/tar.gz/${LEMO_OPUSCAR_COMMIT}" -o /tmp/lemo-opuscar.tar.gz \
+    && tar -xzf /tmp/lemo-opuscar.tar.gz -C /app \
+    && mv "/app/lemo-opuscar-${LEMO_OPUSCAR_COMMIT}" /app/lemo-opuscar \
+    && rm /tmp/lemo-opuscar.tar.gz
 RUN cd /app/lemo-opuscar \
     && npm ci --omit=dev \
     && node node_modules/playwright-core/cli.js install --with-deps chromium-headless-shell \
