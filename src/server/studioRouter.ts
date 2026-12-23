@@ -2,7 +2,11 @@ import fs from 'node:fs'
 import type http from 'node:http'
 import path from 'node:path'
 import { McpServerHandler } from './mcpHandler.ts'
-import { type StagedMediaPayload, StudioService } from './studioService.ts'
+import {
+  type StagedAssetPayload,
+  type StagedMediaPayload,
+  StudioService,
+} from './studioService.ts'
 
 const MAX_BODY_BYTES = 160 * 1024 * 1024
 
@@ -181,6 +185,29 @@ export function createFramerMiddleware(rootDir: string = process.cwd()) {
 
       if (urlPath === '/api/studio/staged' && req.method === 'GET') {
         sendJson(res, 200, studio.getStagedMedia(8))
+        return
+      }
+
+      if (urlPath === '/api/studio/staged/assets' && req.method === 'GET') {
+        sendJson(res, 200, { assets: studio.listStagedAssets() })
+        return
+      }
+
+      const stagedAssetMatch = /^\/api\/studio\/staged\/assets\/([^/]+)$/.exec(
+        urlPath,
+      )
+      if (stagedAssetMatch && req.method === 'GET') {
+        const assetName = decodeURIComponent(stagedAssetMatch[1])
+        serveFileWithRange(req, res, studio.resolveStagedAssetPath(assetName), false)
+        return
+      }
+
+      if (urlPath === '/api/studio/stage-assets' && req.method === 'POST') {
+        const payload = JSON.parse(body.toString('utf8')) as {
+          assets?: StagedAssetPayload[]
+        }
+        const staged = await studio.stageAssetsFromFramer(payload.assets ?? [])
+        sendJson(res, 200, staged)
         return
       }
 

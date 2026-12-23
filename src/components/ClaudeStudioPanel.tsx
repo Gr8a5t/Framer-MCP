@@ -21,15 +21,18 @@ import {
   analyzeAudioTrack,
   fetchFileFromUrl,
   getTunnelStatus,
+  listStagedAssets,
   listStudioProjects,
   previewStudioProject,
   renderStudioAudio,
   renderStudioVideo,
+  stageFilesToMcp,
   startTunnel,
   stopTunnel,
 } from '../lib/studioApi'
 import type {
   MusicFlowSummary,
+  StagedAssetInfo,
   StudioProjectSummary,
   TunnelStatus,
 } from '../types/media'
@@ -43,7 +46,7 @@ const STARTER_PROMPT = `You are connected to Framer + Lemo-Opuscar MCP!
 Let's create a motion-design video ad synced to music flow, sound effects, and voiceover:
 1. Check framer_get_staged_media (if I sent frames/audio from Framer) or call lemo_list_styles + lemo_read_guide to pick a visual style.
 2. Call lemo_analyze_music_flow on the music/track so you can visually SEE the beat grid, drops, silences, and energy sections in the spectrogram image.
-3. Save the ad project under lemo-opuscar/films/<project_id>/ via lemo_save_ad_project (TREATMENT.md, timeline.js, index.html, main.js, lines.json, music/score.py, mix.py).
+3. Save the ad project under lemo-opuscar/films/<project_id>/ via lemo_save_ad_project (TREATMENT.md, timeline.js, index.html, main.js, lines.json, music/score.py, mix.py). If I uploaded PNG/JPG/SVG/logo/font assets in the Project Assets card, call framer_get_staged_media to see them, then lemo_import_staged_asset to copy them into the project.
 4. Run lemo_generate_voiceover + lemo_render_audio_mix + lemo_preview_ad_frames to inspect the audio spectrogram and visual contact sheet.
 5. Call lemo_render_ad_to_framer so I can preview and download the finished .mp4, .wav, .srt, and frames .zip directly in Framer!`
 
@@ -75,6 +78,11 @@ export function ClaudeStudioPanel({
   const [isAnalyzingAudio, setIsAnalyzingAudio] = useState(false)
   const [audioAnalyzeError, setAudioAnalyzeError] = useState<string | null>(null)
   const audioInputRef = useRef<HTMLInputElement>(null)
+
+  const [stagedAssets, setStagedAssets] = useState<StagedAssetInfo[]>([])
+  const [isUploadingAssets, setIsUploadingAssets] = useState(false)
+  const [assetError, setAssetError] = useState<string | null>(null)
+  const assetInputRef = useRef<HTMLInputElement>(null)
 
   const refreshProjects = useCallback(async (quiet = false) => {
     if (!quiet) setIsLoadingProjects(true)
@@ -118,6 +126,11 @@ export function ClaudeStudioPanel({
     void getTunnelStatus()
       .then((status) => {
         if (active) setTunnel(status)
+      })
+      .catch(() => null)
+    void listStagedAssets()
+      .then((assets) => {
+        if (active) setStagedAssets(assets)
       })
       .catch(() => null)
     const timer = window.setInterval(() => {
@@ -175,8 +188,25 @@ export function ClaudeStudioPanel({
     }
   }
 
-  const handleAnalyzeStandaloneAudio = async (file: File) => {
-    setAudioAnalyzeError(null)
+  const handleUploadAssets = async (files: File[]) => {
+    if (files.length === 0) return
+    setAssetError(null)
+    setIsUploadingAssets(true)
+    try {
+      const res = await stageFilesToMcp(files)
+      const refreshed = await listStagedAssets()
+      setStagedAssets(refreshed)
+      setStudioNotice(
+        `Staged ${res.assets.length} asset(s): ${res.assets.map((a) => a.name).join(', ')}. Ask Claude Web to call framer_get_staged_media, then lemo_import_staged_asset to copy them into the ad project.`,
+      )
+    } catch (error) {
+      setAssetError(formatErrorMessage(error, 'Could not stage assets.'))
+    } finally {
+      setIsUploadingAssets(false)
+    }
+  }
+
+  const handleAnalyzeStandaloneAudio = async (file: File) => {    setAudioAnalyzeError(null)
     setIsAnalyzingAudio(true)
     try {
       const res = await analyzeAudioTrack(file)
@@ -435,6 +465,94 @@ export function ClaudeStudioPanel({
           </div>
         </section>
       </div>
+
+      <section className="studio-card">
+        <div className="card-header">
+          <div className="card-heading-group">
+            <Upload size={18} className="accent-icon" />
+            <div>
+              <h2 className="card-title">Project Assets (PNG / Logo / Fonts)</h2>
+              <p className="card-subtitle">
+                Upload images, logos, SVG, fonts, or audio so Claude can import them
+                into an ad project.
+              </p>
+            </div>
+          </div>
+        </div>
+
+        <div className="controls-stack">
+          <input
+            ref={assetInputRef}
+            type="file"
+            multiple
+            accept="image/*,.svg,.png,.jpg,.jpeg,.webp,.gif,.ttf,.otf,.woff,.woff2,.wav,.mp3,.m4a,.ogg"
+            className="sr-only"
+            onChange={(e) => {
+              const files = Array.from(e.target.files ?? [])
+              if (files.length > 0) void handleUploadAssets(files)
+              e.currentTarget.value = ''
+            }}
+          />
+          <button
+            type="button"
+            className="btn btn-secondary btn-lg"
+            disabled={isUploadingAssets || isBusy}
+            onClick={() => assetInputRef.current?.click()}
+          >
+            <Upload size={17} />
+            {isUploadingAssets
+              ? 'Staging assets for Claude…'
+              : 'Upload Image / Logo / Font / Audio Asset'}
+          </button>
+
+          {assetError ? (
+            <div className="alert-banner is-error">{assetError}</div>
+          ) : null}
+
+          {stagedAssets.length > 0 ? (
+            <>
+              <div className="spec-row">
+                {stagedAssets.map((asset) => (
+                  <span key={asset.name} className="spec-chip">
+                    {asset.name} ({(asset.size / 1024).toFixed(0)} KB)
+                  </span>
+                ))}
+              </div>
+              <div className="stills-strip">
+                {stagedAssets
+                  .filter((asset) => asset.mimeType.startsWith('image/'))
+                  .map((asset) => (
+                    <a
+                      key={asset.name}
+                      href={asset.url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="still-thumb-link"
+                      title={asset.name}
+                    >
+                      <img
+                        src={asset.url}
+                        alt={asset.name}
+                        className="still-thumb-img"
+                        loading="lazy"
+                      />
+                    </a>
+                  ))}
+              </div>
+              <p className="control-hint">
+                Staged for Claude. Ask Claude to call <code>framer_get_staged_media</code>{' '}
+                to see them, then <code>lemo_import_staged_asset</code> to copy them into{' '}
+                <code>films/&lt;project_id&gt;/assets/</code>.
+              </p>
+            </>
+          ) : (
+            <div className="alert-banner is-info">
+              Upload a PNG/JPG/SVG logo or texture here. Claude Web can then import it
+              into the ad project (the MCP tool itself only carries text/JSON).
+            </div>
+          )}
+        </div>
+      </section>
 
       {activeFlow?.flowImageUrl ? (
         <section className="studio-card">

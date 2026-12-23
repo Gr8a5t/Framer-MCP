@@ -4,6 +4,7 @@ import path from 'node:path'
 import { zipSync } from 'fflate'
 import type {
   MusicFlowSummary,
+  StagedAssetInfo,
   StudioProjectSummary,
   TunnelStatus,
 } from '../types/media.ts'
@@ -30,6 +31,85 @@ export interface StagedMediaPayload {
   audioBase64?: string
   audioFileName?: string
   notes?: string
+}
+
+export interface StagedAssetPayload {
+  name: string
+  base64: string
+}
+
+export type ProjectFileInput =
+  | string
+  | { base64?: string; dataUrl?: string; mimeType?: string }
+
+function sanitizeAssetName(rawName: string): string {
+  const base = path.basename(rawName).replace(/^\.+/, '')
+  const cleaned = base.replace(/[^a-zA-Z0-9._-]+/g, '_')
+  if (!cleaned) {
+    throw new Error(`Invalid asset name "${rawName}".`)
+  }
+  return cleaned
+}
+
+export function mimeTypeForName(fileName: string): string {
+  switch (path.extname(fileName).toLowerCase()) {
+    case '.png':
+      return 'image/png'
+    case '.jpg':
+    case '.jpeg':
+      return 'image/jpeg'
+    case '.webp':
+      return 'image/webp'
+    case '.gif':
+      return 'image/gif'
+    case '.svg':
+      return 'image/svg+xml'
+    case '.avif':
+      return 'image/avif'
+    case '.woff':
+      return 'font/woff'
+    case '.woff2':
+      return 'font/woff2'
+    case '.ttf':
+      return 'font/ttf'
+    case '.otf':
+      return 'font/otf'
+    case '.wav':
+      return 'audio/wav'
+    case '.mp3':
+      return 'audio/mpeg'
+    case '.m4a':
+      return 'audio/mp4'
+    case '.ogg':
+      return 'audio/ogg'
+    case '.mp4':
+      return 'video/mp4'
+    case '.webm':
+      return 'video/webm'
+    case '.json':
+      return 'application/json'
+    case '.html':
+      return 'text/html; charset=utf-8'
+    case '.js':
+    case '.mjs':
+      return 'text/javascript; charset=utf-8'
+    case '.css':
+      return 'text/css; charset=utf-8'
+    case '.txt':
+    case '.md':
+      return 'text/plain; charset=utf-8'
+    default:
+      return 'application/octet-stream'
+  }
+}
+
+export function decodeBase64Payload(raw: string): Buffer {
+  const trimmed = raw.trim()
+  if (/^data:[^,]*;base64,/i.test(trimmed)) {
+    const comma = trimmed.indexOf(',')
+    return Buffer.from(trimmed.slice(comma + 1).replace(/\s+/g, ''), 'base64')
+  }
+  return Buffer.from(trimmed.replace(/\s+/g, ''), 'base64')
 }
 
 export interface VoiceoverLineInput {
@@ -86,6 +166,7 @@ export class StudioService {
   readonly stylesDir: string
   readonly workspaceDir: string
   readonly stagedDir: string
+  readonly stagedAssetsDir: string
   readonly uploadsDir: string
   readonly pythonBin: string
   readonly ffmpegBinDir: string
@@ -109,6 +190,7 @@ export class StudioService {
     this.stylesDir = path.join(this.lemoRoot, 'styles')
     this.workspaceDir = path.join(this.rootDir, '.framer-workspace')
     this.stagedDir = path.join(this.workspaceDir, 'staged')
+    this.stagedAssetsDir = path.join(this.stagedDir, 'assets')
     this.uploadsDir = path.join(this.workspaceDir, 'uploads')
 
     const venvPython = path.join(this.lemoRoot, '.venv', 'bin', 'python')
@@ -444,27 +526,118 @@ export class StudioService {
     }
   }
 
+  async stageAssetsFromFramer(
+    assets: StagedAssetPayload[],
+  ): Promise<{ stagedAt: string; assets: StagedAssetInfo[] }> {
+    this.ensureDir(this.stagedAssetsDir)
+    const saved: StagedAssetInfo[] = []
+    for (const asset of assets) {
+      const cleanName = sanitizeAssetName(asset.name)
+      const buf = decodeBase64Payload(asset.base64)
+      fs.writeFileSync(path.join(this.stagedAssetsDir, cleanName), buf)
+      saved.push({
+        name: cleanName,
+        size: buf.length,
+        mimeType: mimeTypeForName(cleanName),
+        url: `/api/studio/staged/assets/${encodeURIComponent(cleanName)}`,
+      })
+    }
+    return { stagedAt: new Date().toISOString(), assets: saved }
+  }
+
+  listStagedAssets(): StagedAssetInfo[] {
+    if (!fs.existsSync(this.stagedAssetsDir)) return []
+    return fs
+      .readdirSync(this.stagedAssetsDir, { withFileTypes: true })
+      .filter((d) => d.isFile() && !d.name.startsWith('.'))
+      .map((d) => {
+        const stat = fs.statSync(path.join(this.stagedAssetsDir, d.name))
+        return {
+          name: d.name,
+          size: stat.size,
+          mimeType: mimeTypeForName(d.name),
+          url: `/api/studio/staged/assets/${encodeURIComponent(d.name)}`,
+        }
+      })
+      .sort((a, b) => a.name.localeCompare(b.name))
+  }
+
+  resolveStagedAssetPath(name: string): string {
+    return safeResolveInside(this.stagedAssetsDir, sanitizeAssetName(name))
+  }
+
+  importStagedAsset(
+    projectId: string,
+    name: string,
+    targetPath?: string,
+  ): {
+    projectId: string
+    sourceName: string
+    targetPath: string
+    bytes: number
+    url: string
+    renderUrl: string
+  } {
+    const safeId = sanitizeProjectId(projectId)
+    const cleanName = sanitizeAssetName(name)
+    const framesDir = path.join(this.stagedDir, 'frames')
+    const candidates = [
+      path.join(this.stagedAssetsDir, cleanName),
+      path.join(framesDir, cleanName),
+    ]
+    const source = candidates.find(
+      (p) => fs.existsSync(p) && fs.statSync(p).isFile(),
+    )
+    if (!source) {
+      const available = [
+        ...this.listStagedAssets().map((a) => a.name),
+        ...(fs.existsSync(framesDir)
+          ? fs.readdirSync(framesDir).filter((f) => !f.startsWith('.'))
+          : []),
+      ]
+      throw new Error(
+        `Staged asset "${name}" not found. Available: ${available.join(', ') || '(none)'}`,
+      )
+    }
+    const projDir = path.join(this.filmsDir, safeId)
+    this.ensureDir(projDir)
+    const relTarget =
+      targetPath && targetPath.trim() ? targetPath.trim() : `assets/${cleanName}`
+    const target = safeResolveInside(projDir, relTarget)
+    this.ensureDir(path.dirname(target))
+    fs.copyFileSync(source, target)
+    const rel = path.relative(projDir, target).replace(/\\/g, '/')
+    const encodedRel = rel.split('/').map(encodeURIComponent).join('/')
+    return {
+      projectId: safeId,
+      sourceName: cleanName,
+      targetPath: rel,
+      bytes: fs.statSync(target).size,
+      url: `/api/studio/projects/${encodeURIComponent(safeId)}/files/${encodedRel}`,
+      renderUrl: `/films/${safeId}/${rel}`,
+    }
+  }
+
   getStagedMedia(maxFrames: number = 8): {
     manifest: Record<string, unknown> | null
     sampleFrames: Array<{ name: string; mimeType: string; base64: string }>
+    assets: Array<StagedAssetInfo & { base64?: string }>
     flowSummary: MusicFlowSummary | null
     flowPngBase64: string | null
   } {
     const manifestPath = path.join(this.stagedDir, 'manifest.json')
-    if (!fs.existsSync(manifestPath)) {
-      return {
-        manifest: null,
-        sampleFrames: [],
-        flowSummary: null,
-        flowPngBase64: null,
-      }
-    }
-    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as {
-      frameFiles?: string[]
-    } & Record<string, unknown>
+    const manifest = fs.existsSync(manifestPath)
+      ? (JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as {
+          frameFiles?: string[]
+        } & Record<string, unknown>)
+      : null
 
     const framesDir = path.join(this.stagedDir, 'frames')
-    const allFiles = Array.isArray(manifest.frameFiles) ? manifest.frameFiles : []
+    const allFiles = Array.isArray(manifest?.frameFiles)
+      ? manifest.frameFiles
+      : fs.existsSync(framesDir)
+        ? fs.readdirSync(framesDir).filter((f) => !f.startsWith('.')).sort()
+        : []
     const count = Math.max(1, Math.min(24, maxFrames))
     const picked: string[] = []
     if (allFiles.length <= count) {
@@ -496,6 +669,14 @@ export class StudioService {
       })
       .filter((x): x is { name: string; mimeType: string; base64: string } => x !== null)
 
+    const assets = this.listStagedAssets().map((asset) => {
+      const p = path.join(this.stagedAssetsDir, asset.name)
+      const isImage = asset.mimeType.startsWith('image/') && asset.size <= 8 * 1024 * 1024
+      return isImage
+        ? { ...asset, base64: fs.readFileSync(p).toString('base64') }
+        : { ...asset }
+    })
+
     const flowJsonPath = path.join(this.stagedDir, 'staged_flow.json')
     const flowPngPath = path.join(this.stagedDir, 'staged_flow.png')
     const flowSummary = fs.existsSync(flowJsonPath)
@@ -505,12 +686,12 @@ export class StudioService {
       ? fs.readFileSync(flowPngPath).toString('base64')
       : null
 
-    return { manifest, sampleFrames, flowSummary, flowPngBase64 }
+    return { manifest, sampleFrames, assets, flowSummary, flowPngBase64 }
   }
 
   saveProjectFiles(
     projectId: string,
-    files: Record<string, string>,
+    files: Record<string, ProjectFileInput>,
   ): { projectId: string; projectDir: string; writtenFiles: string[] } {
     const safeId = sanitizeProjectId(projectId)
     const projDir = path.join(this.filmsDir, safeId)
@@ -520,7 +701,27 @@ export class StudioService {
     for (const [relPath, content] of Object.entries(files)) {
       const target = safeResolveInside(projDir, relPath)
       this.ensureDir(path.dirname(target))
-      fs.writeFileSync(target, content, 'utf8')
+      if (typeof content === 'string') {
+        if (/^data:[^,]*;base64,/i.test(content.trim())) {
+          fs.writeFileSync(target, decodeBase64Payload(content))
+        } else {
+          fs.writeFileSync(target, content, 'utf8')
+        }
+      } else if (content && typeof content === 'object') {
+        const payload =
+          typeof content.base64 === 'string'
+            ? content.base64
+            : typeof content.dataUrl === 'string'
+              ? content.dataUrl
+              : null
+        if (payload !== null) {
+          fs.writeFileSync(target, decodeBase64Payload(payload))
+        } else {
+          fs.writeFileSync(target, JSON.stringify(content, null, 2), 'utf8')
+        }
+      } else {
+        fs.writeFileSync(target, JSON.stringify(content, null, 2), 'utf8')
+      }
       writtenFiles.push(path.relative(projDir, target))
     }
 

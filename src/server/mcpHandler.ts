@@ -4,6 +4,8 @@ import type http from 'node:http'
 import path from 'node:path'
 import {
   StudioService,
+  mimeTypeForName,
+  type ProjectFileInput,
   type VoiceoverLineInput,
 } from './studioService.ts'
 
@@ -42,7 +44,7 @@ const SERVER_INSTRUCTIONS = [
   'Workflow for music-synced ads:',
   '1) If the user uploaded video/frames or music in Framer, call framer_get_staged_media or lemo_analyze_music_flow to SEE the Music Flow Spectrogram PNG + BPM, beats, downbeats, cues, silences, and timelineJs.',
   '2) Pick a visual style with lemo_list_styles and read its STYLE.md + DIRECTOR.md / TECHNIQUE.md / INSTRUMENTS.md / sfx.py with lemo_read_guide.',
-  '3) Create an ad project in lemo-opuscar/films/<project_id>/ using lemo_save_ad_project. Every page must expose window.DUR, window.READY = true, window.render(t) (deterministic), optional window.EV = [{t, type, ...}], and window.TEXTS(t). Use absolute library URLs like /core/lib.js.',
+  '3) Create an ad project in lemo-opuscar/films/<project_id>/ using lemo_save_ad_project. Every page must expose window.DUR, window.READY = true, window.render(t) (deterministic), optional window.EV = [{t, type, ...}], and window.TEXTS(t). Use absolute library URLs like /core/lib.js. For user-uploaded PNG/JPG/SVG/logo/font assets, call framer_get_staged_media to see the staged assets, then lemo_import_staged_asset to copy them into films/<project_id>/assets/ (or pass base64/data-URL values directly in lemo_save_ad_project). Reference imported assets as /films/<project_id>/<path>.',
   '4) Generate voiceovers with lemo_generate_voiceover (supports realistic ElevenLabs voices via engine="elevenlabs" or ingesting audio_url/audio_base64 from Claude Web’s ElevenLabs Connector, plus Edge TTS or Kokoro; returns dur.json and Whisper word timestamps words.json), write music/score.py + mix.py, and verify the mix with lemo_render_audio_mix (returns mix spectrogram PNG + flow JSON).',
   '5) Render and visually inspect keyframes + contact sheet with lemo_preview_ad_frames.',
   '6) Render the finished -14 LUFS video (.mp4) and frames archive (.zip) directly into Framer with lemo_render_ad_to_framer.',
@@ -114,7 +116,7 @@ export const MCP_TOOLS: ToolDefinition[] = [
   {
     name: 'lemo_save_ad_project',
     description:
-      'Create or update files in a motion design ad project under lemo-opuscar/films/<project_id>/ (e.g. index.html, main.js, timeline.js, lines.json, music/score.py, mix.py, TREATMENT.md, CREDITS).',
+      'Create or update files in a motion design ad project under lemo-opuscar/films/<project_id>/ (e.g. index.html, main.js, timeline.js, lines.json, music/score.py, mix.py, TREATMENT.md, CREDITS). Values may be UTF-8 text, a data: URL, or { base64, mimeType } for binary assets (PNG/JPG/WebP/SVG/fonts/audio).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -124,21 +126,60 @@ export const MCP_TOOLS: ToolDefinition[] = [
         },
         files: {
           type: 'object',
-          description: 'Map of relative file paths within the project folder to UTF-8 text contents.',
-          additionalProperties: { type: 'string' },
+          description:
+            'Map of relative file paths within the project folder to UTF-8 text, data URLs, or { base64, mimeType } binary payloads.',
+          additionalProperties: {
+            oneOf: [
+              { type: 'string' },
+              {
+                type: 'object',
+                properties: {
+                  base64: { type: 'string', description: 'Base64 or data: URL content.' },
+                  mimeType: { type: 'string' },
+                },
+                required: ['base64'],
+              },
+            ],
+          },
         },
       },
       required: ['project_id', 'files'],
     },
   },
   {
+    name: 'lemo_import_staged_asset',
+    description:
+      'Copy an asset uploaded in the Framer UI (or a staged video frame) into an ad project under lemo-opuscar/films/<project_id>/. Use this to bring user-uploaded PNG/JPG/WebP/SVG logos, textures, fonts, or audio into the film, then reference them in HTML as /films/<project_id>/<target_path> (or relative path).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        project_id: {
+          type: 'string',
+          description: 'Project slug to copy the asset into.',
+        },
+        name: {
+          type: 'string',
+          description:
+            'Staged asset filename or staged frame filename from framer_get_staged_media (e.g. "logo.png" or "frame_00001.jpg").',
+        },
+        target_path: {
+          type: 'string',
+          description:
+            'Optional destination inside the project (default "assets/<name>").',
+        },
+      },
+      required: ['project_id', 'name'],
+    },
+  },
+  {
     name: 'lemo_read_project_file',
-    description: 'Read a text file inside an existing ad project under lemo-opuscar/films/<project_id>/.',
+    description:
+      'Read a file inside an existing ad project under lemo-opuscar/films/<project_id>/. Text files return text; PNG/JPG/WebP/GIF images return an image block so you can inspect them visually.',
     inputSchema: {
       type: 'object',
       properties: {
         project_id: { type: 'string' },
-        path: { type: 'string', description: 'Relative path inside the project, e.g. "main.js" or "timeline.js".' },
+        path: { type: 'string', description: 'Relative path inside the project, e.g. "main.js" or "assets/logo.png".' },
       },
       required: ['project_id', 'path'],
     },
@@ -433,12 +474,12 @@ export class McpServerHandler {
         case 'framer_get_staged_media': {
           const maxFrames = typeof args.max_frames === 'number' ? args.max_frames : 8
           const staged = this.studio.getStagedMedia(maxFrames)
-          if (!staged.manifest) {
+          if (!staged.manifest && staged.assets.length === 0 && staged.sampleFrames.length === 0) {
             return {
               content: [
                 {
                   type: 'text',
-                  text: 'No media is currently staged from the Framer UI. Ask the user to drop a video or audio track in Framer and click "Send to Claude MCP", or use lemo_list_styles + lemo_save_ad_project to create an original ad from scratch.',
+                  text: 'No media is currently staged from the Framer UI. Ask the user to drop a video or audio track in Framer and click "Send to Claude MCP", upload image/logo assets in the Ad Studio "Project Assets" card, or use lemo_list_styles + lemo_save_ad_project to create an original ad from scratch.',
                 },
               ],
             }
@@ -451,6 +492,7 @@ export class McpServerHandler {
                 {
                   manifest: staged.manifest,
                   flowSummary: staged.flowSummary,
+                  assets: staged.assets.map(({ base64: _base64, ...meta }) => meta),
                 },
                 null,
                 2,
@@ -472,6 +514,16 @@ export class McpServerHandler {
               data: frame.base64,
               mimeType: frame.mimeType,
             })
+          }
+
+          for (const asset of staged.assets) {
+            if (asset.base64 && asset.mimeType.startsWith('image/')) {
+              content.push({
+                type: 'image',
+                data: asset.base64,
+                mimeType: asset.mimeType,
+              })
+            }
           }
           return { content }
         }
@@ -526,13 +578,35 @@ export class McpServerHandler {
           const projectId = String(args.project_id ?? '')
           const filesRaw = args.files
           if (!filesRaw || typeof filesRaw !== 'object') {
-            throw new Error('files must be a map of relative path -> string content.')
+            throw new Error('files must be a map of relative path -> content.')
           }
-          const files: Record<string, string> = {}
+          const files: Record<string, ProjectFileInput> = {}
           for (const [k, v] of Object.entries(filesRaw as Record<string, unknown>)) {
-            files[k] = typeof v === 'string' ? v : JSON.stringify(v, null, 2)
+            if (typeof v === 'string') {
+              files[k] = v
+            } else if (v && typeof v === 'object') {
+              const obj = v as Record<string, unknown>
+              if (typeof obj.base64 === 'string' || typeof obj.dataUrl === 'string') {
+                files[k] = obj as ProjectFileInput
+              } else {
+                files[k] = JSON.stringify(v, null, 2)
+              }
+            } else {
+              files[k] = JSON.stringify(v, null, 2)
+            }
           }
           const res = this.studio.saveProjectFiles(projectId, files)
+          return {
+            content: [{ type: 'text', text: JSON.stringify(res, null, 2) }],
+          }
+        }
+
+        case 'lemo_import_staged_asset': {
+          const projectId = String(args.project_id ?? '')
+          const name = String(args.name ?? '')
+          const targetPath =
+            typeof args.target_path === 'string' ? args.target_path : undefined
+          const res = this.studio.importStagedAsset(projectId, name, targetPath)
           return {
             content: [{ type: 'text', text: JSON.stringify(res, null, 2) }],
           }
@@ -541,6 +615,35 @@ export class McpServerHandler {
         case 'lemo_read_project_file': {
           const projectId = String(args.project_id ?? '')
           const relPath = String(args.path ?? '')
+          const absPath = this.studio.resolveProjectFilePath(projectId, relPath)
+          if (!fs.existsSync(absPath) || !fs.statSync(absPath).isFile()) {
+            throw new Error(`File "${relPath}" not found in project "${projectId}".`)
+          }
+          const mimeType = mimeTypeForName(relPath)
+          const isRasterImage =
+            mimeType === 'image/png' ||
+            mimeType === 'image/jpeg' ||
+            mimeType === 'image/webp' ||
+            mimeType === 'image/gif'
+          if (isRasterImage) {
+            const bytes = fs.statSync(absPath).size
+            if (bytes > 20 * 1024 * 1024) {
+              throw new Error(`Image "${relPath}" is too large to return (${bytes} bytes).`)
+            }
+            return {
+              content: [
+                {
+                  type: 'text',
+                  text: JSON.stringify({ path: relPath, mimeType, bytes }, null, 2),
+                },
+                {
+                  type: 'image',
+                  data: fs.readFileSync(absPath).toString('base64'),
+                  mimeType,
+                },
+              ],
+            }
+          }
           const text = this.studio.readProjectFile(projectId, relPath)
           return {
             content: [{ type: 'text', text }],

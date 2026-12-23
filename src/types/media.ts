@@ -162,3 +162,10 @@ export interface TunnelStatus {
   error: string | null
 }
 
+export interface StagedAssetInfo {
+  name: string
+  size: number
+  mimeType: string
+  url: string
+}
+

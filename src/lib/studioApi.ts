@@ -1,5 +1,6 @@
 import type {
   MusicFlowSummary,
+  StagedAssetInfo,
   StudioProjectSummary,
   TunnelStatus,
 } from '../types/media'
@@ -159,8 +160,30 @@ export async function stageMediaToMcp(params: {
   })
 }
 
-export async function getTunnelStatus(): Promise<TunnelStatus> {
-  return fetchJson('/api/studio/tunnel')
+export async function listStagedAssets(): Promise<StagedAssetInfo[]> {
+  const data = await fetchJson<{ assets: StagedAssetInfo[] }>(
+    '/api/studio/staged/assets',
+  )
+  return data.assets
+}
+
+export async function stageFilesToMcp(
+  files: File[],
+): Promise<{ stagedAt: string; assets: StagedAssetInfo[] }> {
+  const assets = await Promise.all(
+    files.map(async (file) => ({
+      name: file.name,
+      base64: uint8ToBase64(new Uint8Array(await file.arrayBuffer())),
+    })),
+  )
+  return fetchJson('/api/studio/stage-assets', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ assets }),
+  })
+}
+
+export async function getTunnelStatus(): Promise<TunnelStatus> {  return fetchJson('/api/studio/tunnel')
 }
 
 export async function startTunnel(): Promise<TunnelStatus> {
