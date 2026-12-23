@@ -3,6 +3,7 @@ import type {
   StagedAssetInfo,
   StudioProjectSummary,
   TunnelStatus,
+  VoiceStatus,
 } from '../types/media'
 
 async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
@@ -157,6 +158,20 @@ export async function stageMediaToMcp(params: {
       audioBase64,
       audioFileName,
     }),
+  })
+}
+
+export async function getVoiceStatus(): Promise<VoiceStatus> {
+  return fetchJson('/api/studio/voice-status')
+}
+
+export async function saveElevenlabsKey(
+  apiKey: string,
+): Promise<{ ok: boolean }> {
+  return fetchJson('/api/studio/elevenlabs-key', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ apiKey }),
   })
 }
 

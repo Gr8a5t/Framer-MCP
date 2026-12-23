@@ -21,11 +21,13 @@ import {
   analyzeAudioTrack,
   fetchFileFromUrl,
   getTunnelStatus,
+  getVoiceStatus,
   listStagedAssets,
   listStudioProjects,
   previewStudioProject,
   renderStudioAudio,
   renderStudioVideo,
+  saveElevenlabsKey,
   stageFilesToMcp,
   startTunnel,
   stopTunnel,
@@ -35,6 +37,7 @@ import type {
   StagedAssetInfo,
   StudioProjectSummary,
   TunnelStatus,
+  VoiceStatus,
 } from '../types/media'
 
 interface ClaudeStudioPanelProps {
@@ -84,6 +87,11 @@ export function ClaudeStudioPanel({
   const [assetError, setAssetError] = useState<string | null>(null)
   const assetInputRef = useRef<HTMLInputElement>(null)
 
+  const [voiceStatus, setVoiceStatus] = useState<VoiceStatus | null>(null)
+  const [elevenlabsKeyInput, setElevenlabsKeyInput] = useState('')
+  const [isSavingKey, setIsSavingKey] = useState(false)
+  const [voiceKeyError, setVoiceKeyError] = useState<string | null>(null)
+
   const refreshProjects = useCallback(async (quiet = false) => {
     if (!quiet) setIsLoadingProjects(true)
     try {
@@ -131,6 +139,11 @@ export function ClaudeStudioPanel({
     void listStagedAssets()
       .then((assets) => {
         if (active) setStagedAssets(assets)
+      })
+      .catch(() => null)
+    void getVoiceStatus()
+      .then((status) => {
+        if (active) setVoiceStatus(status)
       })
       .catch(() => null)
     const timer = window.setInterval(() => {
@@ -203,6 +216,25 @@ export function ClaudeStudioPanel({
       setAssetError(formatErrorMessage(error, 'Could not stage assets.'))
     } finally {
       setIsUploadingAssets(false)
+    }
+  }
+
+  const handleSaveElevenlabsKey = async () => {
+    const key = elevenlabsKeyInput.trim()
+    if (!key) return
+    setVoiceKeyError(null)
+    setIsSavingKey(true)
+    try {
+      await saveElevenlabsKey(key)
+      setElevenlabsKeyInput('')
+      setVoiceStatus(await getVoiceStatus())
+      setStudioNotice(
+        'ElevenLabs API key saved on the server. Ask Claude to try the voiceover again.',
+      )
+    } catch (error) {
+      setVoiceKeyError(formatErrorMessage(error, 'Could not save ElevenLabs key.'))
+    } finally {
+      setIsSavingKey(false)
     }
   }
 
@@ -551,6 +583,90 @@ export function ClaudeStudioPanel({
               into the ad project (the MCP tool itself only carries text/JSON).
             </div>
           )}
+        </div>
+      </section>
+
+      <section className="studio-card">
+        <div className="card-header">
+          <div className="card-heading-group">
+            <AudioLines size={18} className="accent-icon" />
+            <div>
+              <h2 className="card-title">Voiceover (ElevenLabs)</h2>
+              <p className="card-subtitle">
+                Check the connector's server key and save one directly if needed.
+              </p>
+            </div>
+          </div>
+          {voiceStatus?.defaultEngine === 'elevenlabs' ? (
+            <span className="status-pill is-ready">
+              <span className="status-dot is-success" />
+              ElevenLabs Ready
+            </span>
+          ) : voiceStatus ? (
+            <span className="status-pill">
+              <span className="status-dot" />
+              Edge Fallback
+            </span>
+          ) : null}
+        </div>
+
+        <div className="controls-stack">
+          {voiceStatus ? (
+            <div className="spec-row">
+              <span className="spec-chip">
+                Env key: {voiceStatus.hasEnvKey ? 'yes' : 'no'}
+              </span>
+              <span className="spec-chip">
+                Stored key: {voiceStatus.hasStoredKey ? 'yes' : 'no'}
+              </span>
+              {voiceStatus.serviceName ? (
+                <span className="spec-chip">Service: {voiceStatus.serviceName}</span>
+              ) : null}
+              {voiceStatus.commit ? (
+                <span className="spec-chip">
+                  Commit: {voiceStatus.commit.slice(0, 7)}
+                </span>
+              ) : null}
+            </div>
+          ) : null}
+
+          {voiceStatus?.defaultEngine === 'edge' ? (
+            <div className="alert-banner is-warning">
+              No ElevenLabs key visible to this server. On Render, add{' '}
+              <code>ELEVENLABS_API_KEY</code> under the service's Environment, save,
+              and redeploy. Or save the key below (stored in the container until the
+              next restart).
+            </div>
+          ) : null}
+
+          <div className="inline-input-row">
+            <input
+              type="password"
+              className="text-input-wide"
+              placeholder="sk_..."
+              value={elevenlabsKeyInput}
+              onChange={(e) => setElevenlabsKeyInput(e.target.value)}
+              autoComplete="off"
+            />
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              disabled={isSavingKey || !elevenlabsKeyInput.trim()}
+              onClick={() => void handleSaveElevenlabsKey()}
+            >
+              {isSavingKey ? 'Saving…' : 'Save Key'}
+            </button>
+          </div>
+
+          {voiceKeyError ? (
+            <div className="alert-banner is-error">{voiceKeyError}</div>
+          ) : null}
+
+          <p className="control-hint">
+            The durable setup is an <code>ELEVENLABS_API_KEY</code> environment
+            variable on Render. Saving here writes{' '}
+            <code>.framer-workspace/elevenlabs_key.txt</code>, which is gitignored.
+          </p>
         </div>
       </section>
 

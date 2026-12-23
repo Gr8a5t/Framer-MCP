@@ -183,6 +183,42 @@ export function createFramerMiddleware(rootDir: string = process.cwd()) {
         return
       }
 
+      if (urlPath === '/api/studio/voice-status' && req.method === 'GET') {
+        const envKey = (process.env.ELEVENLABS_API_KEY ?? '').trim()
+        let storedKey = false
+        try {
+          storedKey =
+            fs.existsSync(studio.elevenlabsKeyFile) &&
+            fs.readFileSync(studio.elevenlabsKeyFile, 'utf8').trim().length > 0
+        } catch {
+          storedKey = false
+        }
+        sendJson(res, 200, {
+          hasEnvKey: envKey.length > 0,
+          hasStoredKey: storedKey,
+          defaultEngine: envKey.length > 0 || storedKey ? 'elevenlabs' : 'edge',
+          serviceName: process.env.RENDER_SERVICE_NAME ?? null,
+          commit: process.env.RENDER_GIT_COMMIT ?? null,
+        })
+        return
+      }
+
+      if (urlPath === '/api/studio/elevenlabs-key' && req.method === 'POST') {
+        const payload = JSON.parse(body.toString('utf8')) as { apiKey?: string }
+        const apiKey = (payload.apiKey ?? '').trim()
+        if (!apiKey) {
+          sendJson(res, 400, { error: 'apiKey is required' })
+          return
+        }
+        fs.mkdirSync(studio.workspaceDir, { recursive: true })
+        fs.writeFileSync(studio.elevenlabsKeyFile, apiKey, {
+          encoding: 'utf8',
+          mode: 0o600,
+        })
+        sendJson(res, 200, { ok: true })
+        return
+      }
+
       if (urlPath === '/api/studio/staged' && req.method === 'GET') {
         sendJson(res, 200, studio.getStagedMedia(8))
         return

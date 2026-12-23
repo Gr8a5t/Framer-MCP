@@ -169,3 +169,11 @@ export interface StagedAssetInfo {
   url: string
 }
 
+export interface VoiceStatus {
+  hasEnvKey: boolean
+  hasStoredKey: boolean
+  defaultEngine: 'elevenlabs' | 'edge'
+  serviceName: string | null
+  commit: string | null
+}
+
