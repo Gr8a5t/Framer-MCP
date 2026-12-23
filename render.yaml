@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: framer-mcp
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    plan: starter
+    healthCheckPath: /mcp
+    envVars:
+      - key: PORT
+        value: 10000
+    disk:
+      name: framer-data
+      mountPath: /data
+      sizeGB: 5

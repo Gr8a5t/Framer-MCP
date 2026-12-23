@@ -1,0 +1,12 @@
+node_modules
+dist
+.git
+.framer-workspace
+lemo-opuscar/.venv
+lemo-opuscar/node_modules
+lemo-opuscar/.bin
+lemo-opuscar/films
+lemo-opuscar/.release
+lemo-opuscar/.git
+*.log
+*.local
