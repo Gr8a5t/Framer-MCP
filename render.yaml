@@ -4,12 +4,8 @@ services:
     runtime: docker
     dockerfilePath: ./Dockerfile
     dockerContext: .
-    plan: starter
-    healthCheckPath: /mcp
+    plan: free
+    healthCheckPath: /health
     envVars:
       - key: PORT
         value: 10000
-    disk:
-      name: framer-data
-      mountPath: /data
-      sizeGB: 5
