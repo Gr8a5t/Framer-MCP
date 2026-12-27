@@ -361,7 +361,7 @@ export function createFramerMiddleware(rootDir: string = process.cwd()) {
             width: typeof opts.width === 'number' ? opts.width : 1920,
             height: typeof opts.height === 'number' ? opts.height : 1080,
             grain: typeof opts.grain === 'number' ? opts.grain : 0,
-            workers: typeof opts.workers === 'number' ? opts.workers : 3,
+            workers: typeof opts.workers === 'number' ? opts.workers : 1,
           })
           sendJson(res, 200, renderRes)
           return

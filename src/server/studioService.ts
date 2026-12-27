@@ -1,7 +1,7 @@
 import { type ChildProcess, spawn } from 'node:child_process'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
-import { zipSync } from 'fflate'
 import type {
   MusicFlowSummary,
   StagedAssetInfo,
@@ -219,6 +219,27 @@ export class StudioService {
     }
   }
 
+  private getAvailableMemoryBytes(): number {
+    let mem = os.totalmem()
+    for (const cgroupPath of [
+      '/sys/fs/cgroup/memory.max',
+      '/sys/fs/cgroup/memory/memory.limit_in_bytes',
+    ]) {
+      try {
+        if (fs.existsSync(cgroupPath)) {
+          const raw = fs.readFileSync(cgroupPath, 'utf8').trim()
+          const parsed = Number.parseInt(raw, 10)
+          if (Number.isFinite(parsed) && parsed > 0 && parsed < mem) {
+            mem = parsed
+          }
+        }
+      } catch {
+        // ignore cgroup read errors
+      }
+    }
+    return mem
+  }
+
   private async runCommand(
     cmd: string,
     args: string[],
@@ -232,18 +253,25 @@ export class StudioService {
         env: this.getExecEnv(extraEnv),
         stdio: ['ignore', 'pipe', 'pipe'],
       })
+      const MAX_LOG_CHARS = 64 * 1024
       let stdout = ''
       let stderr = ''
+      const appendCapped = (cur: string, chunk: Buffer) => {
+        const next = cur + chunk.toString('utf8')
+        return next.length > MAX_LOG_CHARS
+          ? next.slice(next.length - MAX_LOG_CHARS)
+          : next
+      }
       const timer = setTimeout(() => {
         child.kill('SIGTERM')
         reject(new Error(`Command timed out after ${Math.round(timeoutMs / 1000)}s: ${cmd} ${args.join(' ')}`))
       }, timeoutMs)
 
       child.stdout.on('data', (chunk: Buffer) => {
-        stdout += chunk.toString('utf8')
+        stdout = appendCapped(stdout, chunk)
       })
       child.stderr.on('data', (chunk: Buffer) => {
-        stderr += chunk.toString('utf8')
+        stderr = appendCapped(stderr, chunk)
       })
       child.on('error', (err) => {
         clearTimeout(timer)
@@ -1246,8 +1274,13 @@ export class StudioService {
       const n = Math.max(16, Math.min(8192, Math.round(v ?? fallback)))
       return n % 2 === 0 ? n : n - 1
     }
+    const availMemMb = this.getAvailableMemoryBytes() / (1024 * 1024)
+    const maxSafeWorkers = availMemMb < 1800 ? 1 : availMemMb < 3500 ? 2 : 4
     const fps = Math.max(12, Math.min(60, Math.round(options.fps ?? 24)))
-    const workers = Math.max(1, Math.min(4, Math.round(options.workers ?? 2)))
+    const workers = Math.max(
+      1,
+      Math.min(maxSafeWorkers, Math.round(options.workers ?? 1)),
+    )
     const grain = Math.max(0, Math.min(10, options.grain ?? 0))
     const width = evenDim(options.width, 1920)
     const height = evenDim(options.height, 1080)
@@ -1366,7 +1399,7 @@ export class StudioService {
       fs.copyFileSync(rawVideoOut, finalVideoPath)
     }
 
-    // 5. Extract frames into out/frames/ and package <project>_frames_<fps>fps.zip for Framer
+    // 5. Extract frames into out/frames/ and stream-package <project>_frames_<fps>fps.zip
     const framesDir = path.join(outDir, 'frames')
     fs.rmSync(framesDir, { recursive: true, force: true })
     this.ensureDir(framesDir)
@@ -1386,22 +1419,48 @@ export class StudioService {
       180_000,
     )
     if (extRes.code === 0) {
-      const frameNames = fs
-        .readdirSync(framesDir)
-        .filter((f) => f.endsWith('.jpg') || f.endsWith('.png'))
-        .sort()
-      const zipEntries: Record<string, Uint8Array> = {}
-      for (const name of frameNames) {
-        zipEntries[name] = new Uint8Array(fs.readFileSync(path.join(framesDir, name)))
+      const zipRes = await this.runCommand(
+        this.pythonBin,
+        [
+          '-c',
+          'import os,sys,zipfile; zp,fd=sys.argv[1],sys.argv[2]; names=sorted(f for f in os.listdir(fd) if f.endswith((".jpg",".png"))); zf=zipfile.ZipFile(zp,"w",compression=zipfile.ZIP_STORED); [zf.write(os.path.join(fd,n),arcname=n) for n in names]; zf.close()',
+          zipPath,
+          framesDir,
+        ],
+        this.lemoRoot,
+        180_000,
+      )
+      if (zipRes.code !== 0) {
+        logs.push(`zip failed: ${zipRes.stderr || zipRes.stdout}`)
       }
-      const zipped = zipSync(zipEntries, { level: 0 })
-      fs.writeFileSync(zipPath, zipped)
     }
 
-    // 6. Generate contact sheet if stills aren't present yet
+    // 6. Generate contact sheet if stills aren't present yet (using extracted frames to avoid another Chrome launch)
     const stillDir = path.join(outDir, 'stills')
-    if (!fs.existsSync(path.join(outDir, 'contact_sheet.jpg'))) {
-      await this.previewProjectFrames(safeId, { width: 1280, height: 720 }).catch(() => null)
+    const sheetOutPath = path.join(outDir, 'contact_sheet.jpg')
+    if (!fs.existsSync(sheetOutPath)) {
+      const frameFiles = fs.existsSync(framesDir)
+        ? fs
+            .readdirSync(framesDir)
+            .filter((f) => f.endsWith('.jpg') || f.endsWith('.png'))
+            .sort()
+        : []
+      if (frameFiles.length > 0) {
+        const count = Math.min(8, frameFiles.length)
+        const samplePaths = Array.from({ length: count }, (_, i) => {
+          const idx =
+            count === 1
+              ? 0
+              : Math.round((i * (frameFiles.length - 1)) / (count - 1))
+          return path.join(framesDir, frameFiles[idx])
+        })
+        await this.runCommand(
+          this.pythonBin,
+          ['core/render/sheet.py', sheetOutPath, ...samplePaths, '--cols', '4', '--w', '480'],
+          this.lemoRoot,
+          60_000,
+        ).catch(() => null)
+      }
     } else if (fs.existsSync(stillDir)) {
       const stillPaths = fs
         .readdirSync(stillDir)
@@ -1411,12 +1470,17 @@ export class StudioService {
       if (stillPaths.length > 0) {
         await this.runCommand(
           this.pythonBin,
-          ['core/render/sheet.py', path.join(outDir, 'contact_sheet.jpg'), ...stillPaths],
+          ['core/render/sheet.py', sheetOutPath, ...stillPaths],
           this.lemoRoot,
           60_000,
         ).catch(() => null)
       }
     }
+
+    // Clean up bulky intermediate render artifacts
+    fs.rmSync(framesDir, { recursive: true, force: true })
+    fs.rmSync(rawVideoOut, { force: true })
+    fs.rmSync(path.join(outDir, 'mix_lim.wav'), { force: true })
 
     const project = this.getProjectSummary(safeId)
     return { project, logs: logs.filter(Boolean).join('\n') }

@@ -288,7 +288,7 @@ export const MCP_TOOLS: ToolDefinition[] = [
         width: { type: 'number', description: 'Output width (even, default 1920).' },
         height: { type: 'number', description: 'Output height (even, default 1080; use 1080x1920 for vertical reels).' },
         grain: { type: 'number', description: 'Film grain strength (0 for clean vector/UI, 2 for film look).' },
-        workers: { type: 'number', description: 'Parallel Chrome render workers (1-4, default 3).' },
+        workers: { type: 'number', description: 'Parallel Chrome render workers (1-4, default 1; automatically capped on low-RAM servers).' },
       },
       required: ['project_id'],
     },
@@ -782,7 +782,7 @@ export class McpServerHandler {
           const width = typeof args.width === 'number' ? args.width : 1920
           const height = typeof args.height === 'number' ? args.height : 1080
           const grain = typeof args.grain === 'number' ? args.grain : 0
-          const workers = typeof args.workers === 'number' ? args.workers : 2
+          const workers = typeof args.workers === 'number' ? args.workers : 1
 
           const res = await this.studio.renderAdToFramer(projectId, {
             fps,
