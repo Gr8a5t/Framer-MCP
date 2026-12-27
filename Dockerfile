@@ -13,6 +13,10 @@ FROM node:22-bookworm-slim AS runtime
 WORKDIR /app
 ENV NODE_ENV=production
 ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
+ENV HYPERFRAMES_FFMPEG_PATH=/app/lemo-opuscar/.bin/ffmpeg
+ENV HYPERFRAMES_FFPROBE_PATH=/app/lemo-opuscar/.bin/ffprobe
+ENV HYPERFRAMES_NO_TELEMETRY=1
+ENV HYPERFRAMES_CHROME_SANDBOX=0
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     python3 python3-venv python3-pip curl xz-utils ca-certificates \

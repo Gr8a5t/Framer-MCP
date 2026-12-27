@@ -177,3 +177,35 @@ export interface VoiceStatus {
   commit: string | null
 }
 
+export interface HyperframesProjectInfo {
+  id: string
+  title: string
+  hasIndexHtml: boolean
+  hasRig: boolean
+  durationSec: number | null
+  width: number | null
+  height: number | null
+  assets: Array<{ name: string; size: number; mimeType: string; url: string }>
+  outputs: Array<{ name: string; size: number; url: string }>
+  latestMp4Url: string | null
+  updatedAt: string
+}
+
+export interface HyperframesRenderJobInfo {
+  jobId: string
+  projectId: string
+  status: 'queued' | 'rendering' | 'completed' | 'failed'
+  progress: number
+  stage: string
+  fps: number
+  width: number
+  height: number
+  quality: 'draft' | 'standard' | 'high'
+  outputFile: string | null
+  downloadUrl: string | null
+  error: string | null
+  createdAt: string
+  updatedAt: string
+  completedAt: string | null
+}
+

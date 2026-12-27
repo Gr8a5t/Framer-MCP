@@ -2,6 +2,8 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import type http from 'node:http'
 import path from 'node:path'
+import { HyperframesService, type HyperframesQuality } from './hyperframesService.ts'
+import { VALID_RIG_MOVES } from './hyperframesRig.ts'
 import {
   StudioService,
   mimeTypeForName,
@@ -48,6 +50,11 @@ const SERVER_INSTRUCTIONS = [
   '4) Generate voiceovers with lemo_generate_voiceover (supports realistic ElevenLabs voices via engine="elevenlabs" or ingesting audio_url/audio_base64 from Claude Web’s ElevenLabs Connector, plus Edge TTS or Kokoro; returns dur.json and Whisper word timestamps words.json), write music/score.py + mix.py, and verify the mix with lemo_render_audio_mix (returns mix spectrogram PNG + flow JSON).',
   '5) Render and visually inspect keyframes + contact sheet with lemo_preview_ad_frames.',
   '6) Render the finished -14 LUFS video (.mp4) and frames archive (.zip) directly into Framer with lemo_render_ad_to_framer.',
+  'HyperFrames HTML-to-Video & Character Rig workflow:',
+  '- Use hf_create_or_edit_composition to create/edit a HyperFrames HTML composition (with optional seekable jointed character rig supporting moves: idle, talk, blink, wave, point, shrug, jump).',
+  '- Use hf_upload_asset to upload character part PNG/SVGs or audio into the composition assets/ folder.',
+  '- Use hf_preview_frames to inspect still PNGs at specific timestamps.',
+  '- Use hf_render_video to start a background MP4 render and hf_render_status to poll progress and get the MP4 download URL.',
 ].join('\n')
 
 export const MCP_TOOLS: ToolDefinition[] = [
@@ -293,14 +300,148 @@ export const MCP_TOOLS: ToolDefinition[] = [
       required: ['project_id'],
     },
   },
+  {
+    name: 'hf_create_or_edit_composition',
+    description:
+      'Create or edit a HyperFrames HTML-to-video composition (index.html, CSS/JS files) with optional reusable seekable jointed character rig. Supports moves: idle, talk, blink, wave, point, shrug, jump.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        project_id: {
+          type: 'string',
+          description: 'Short lowercase HyperFrames project slug (e.g. "mascot-demo").',
+        },
+        title: { type: 'string', description: 'Optional composition title.' },
+        width: { type: 'number', description: 'Even width in pixels (16-4096, default 1280).' },
+        height: { type: 'number', description: 'Even height in pixels (16-4096, default 720).' },
+        duration: { type: 'number', description: 'Duration in seconds (0.5-600, default 5).' },
+        background: { type: 'string', description: 'CSS background value for the stage.' },
+        audio_file: { type: 'string', description: 'Relative path to audio inside project (e.g. "assets/voice.mp3").' },
+        html: { type: 'string', description: 'Optional full custom index.html to write directly.' },
+        files: {
+          type: 'object',
+          description: 'Optional map of relative text file paths (.html, .css, .js, .json, .svg) to UTF-8 content.',
+          additionalProperties: true,
+        },
+        include_character_rig: {
+          type: 'boolean',
+          description: 'Set true to include the reusable deterministic jointed character rig (rig.js + rig.css).',
+        },
+        rig_cues: {
+          type: 'array',
+          description: `Timeline cues for the character rig. Each move must be one of: ${VALID_RIG_MOVES.join(', ')}.`,
+          items: {
+            type: 'object',
+            properties: {
+              move: { type: 'string', enum: [...VALID_RIG_MOVES] },
+              start: { type: 'number', description: 'Start time in seconds.' },
+              duration: { type: 'number', description: 'Cue duration in seconds.' },
+              intensity: { type: 'number', description: 'Optional intensity multiplier (0-2, default 1).' },
+            },
+            required: ['move', 'start', 'duration'],
+          },
+        },
+        rig_parts: {
+          type: 'object',
+          description: 'Optional custom part image paths (relative to project) for head, torso, armL, forearmL, armR, forearmR, legL, legR.',
+          additionalProperties: true,
+        },
+        rig_scale: { type: 'number', description: 'Character scale multiplier (default 1).' },
+        rig_x: { type: 'number', description: 'Character X offset in pixels (default 0).' },
+        rig_y: { type: 'number', description: 'Character Y offset in pixels (default 0).' },
+        accent_color: { type: 'string', description: 'Rig badge/accent hex color.' },
+        skin_color: { type: 'string', description: 'Rig skin hex color.' },
+        suit_color: { type: 'string', description: 'Rig suit hex color.' },
+      },
+      required: ['project_id'],
+    },
+  },
+  {
+    name: 'hf_upload_asset',
+    description:
+      'Upload a character part (PNG/JPG/WebP/SVG), font, or audio file into a HyperFrames composition assets/ folder, or copy one from Framer staged assets.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        project_id: { type: 'string', description: 'HyperFrames project slug.' },
+        name: { type: 'string', description: 'Filename (e.g. "head.png" or "track.mp3").' },
+        base64: { type: 'string', description: 'Base64 or data: URL payload.' },
+        from_staged_name: {
+          type: 'string',
+          description: 'Optional staged asset/frame filename from framer_get_staged_media.',
+        },
+        target_path: {
+          type: 'string',
+          description: 'Optional relative path inside the project (default "assets/<name>").',
+        },
+      },
+      required: ['project_id', 'name'],
+    },
+  },
+  {
+    name: 'hf_preview_frames',
+    description:
+      'Render deterministic still PNG frames from a HyperFrames composition at specified timestamps and return them as images for visual inspection.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        project_id: { type: 'string', description: 'HyperFrames project slug.' },
+        timestamps: {
+          type: 'array',
+          items: { type: 'number' },
+          description: 'Exact timestamps in seconds to capture (e.g. [0, 1.2, 2.5, 4.5]).',
+        },
+        count: {
+          type: 'number',
+          description: 'If timestamps is omitted, number of evenly-spaced frames to capture (1-10, default 4).',
+        },
+      },
+      required: ['project_id'],
+    },
+  },
+  {
+    name: 'hf_render_video',
+    description:
+      'Start a background HyperFrames MP4 render job and return job_id immediately so requests never time out. Poll progress with hf_render_status.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        project_id: { type: 'string', description: 'HyperFrames project slug.' },
+        fps: { type: 'number', description: 'Frame rate (1-60, default 24).' },
+        width: { type: 'number', description: 'Even width in pixels (default 1280).' },
+        height: { type: 'number', description: 'Even height in pixels (default 720).' },
+        quality: {
+          type: 'string',
+          enum: ['draft', 'standard', 'high'],
+          description: 'Render quality preset (default "standard").',
+        },
+        output_name: { type: 'string', description: 'Optional output MP4 filename.' },
+      },
+      required: ['project_id'],
+    },
+  },
+  {
+    name: 'hf_render_status',
+    description:
+      'Check the progress, logs, and MP4 download URL of a HyperFrames background render job.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        job_id: { type: 'string', description: 'Render job ID returned by hf_render_video.' },
+      },
+      required: ['job_id'],
+    },
+  },
 ]
 
 export class McpServerHandler {
   private readonly studio: StudioService
+  private readonly hyperframes: HyperframesService
   private readonly sseSessions = new Map<string, http.ServerResponse>()
 
-  constructor(studio: StudioService) {
+  constructor(studio: StudioService, hyperframes?: HyperframesService) {
     this.studio = studio
+    this.hyperframes = hyperframes ?? new HyperframesService(studio.rootDir)
   }
 
   async handleJsonRpc(req: JsonRpcRequest): Promise<JsonRpcResponse | null> {
@@ -809,6 +950,156 @@ export class McpServerHandler {
                 ),
               },
             ],
+          }
+        }
+
+        case 'hf_create_or_edit_composition': {
+          const projectId = String(args.project_id ?? '')
+          let filesRaw = args.files
+          if (typeof filesRaw === 'string') {
+            try {
+              filesRaw = JSON.parse(filesRaw) as unknown
+            } catch {
+              throw new Error('files must be a JSON object.')
+            }
+          }
+          const files =
+            filesRaw && typeof filesRaw === 'object' && !Array.isArray(filesRaw)
+              ? Object.fromEntries(
+                  Object.entries(filesRaw as Record<string, unknown>).map(([k, v]) => [
+                    k,
+                    typeof v === 'string' ? v : JSON.stringify(v, null, 2),
+                  ]),
+                )
+              : undefined
+
+          let rigCues = args.rig_cues
+          if (typeof rigCues === 'string') {
+            try {
+              rigCues = JSON.parse(rigCues) as unknown
+            } catch {
+              rigCues = undefined
+            }
+          }
+
+          let rigParts = args.rig_parts
+          if (typeof rigParts === 'string') {
+            try {
+              rigParts = JSON.parse(rigParts) as unknown
+            } catch {
+              rigParts = undefined
+            }
+          }
+
+          const res = this.hyperframes.createOrEditComposition({
+            projectId,
+            title: typeof args.title === 'string' ? args.title : undefined,
+            width: typeof args.width === 'number' ? args.width : undefined,
+            height: typeof args.height === 'number' ? args.height : undefined,
+            duration: typeof args.duration === 'number' ? args.duration : undefined,
+            background: typeof args.background === 'string' ? args.background : undefined,
+            audioFile: typeof args.audio_file === 'string' ? args.audio_file : undefined,
+            html: typeof args.html === 'string' ? args.html : undefined,
+            files,
+            includeCharacterRig: args.include_character_rig === true,
+            rigCues,
+            rigParts:
+              rigParts && typeof rigParts === 'object' && !Array.isArray(rigParts)
+                ? (rigParts as Record<string, string>)
+                : undefined,
+            rigScale: typeof args.rig_scale === 'number' ? args.rig_scale : undefined,
+            rigX: typeof args.rig_x === 'number' ? args.rig_x : undefined,
+            rigY: typeof args.rig_y === 'number' ? args.rig_y : undefined,
+            accentColor: typeof args.accent_color === 'string' ? args.accent_color : undefined,
+            skinColor: typeof args.skin_color === 'string' ? args.skin_color : undefined,
+            suitColor: typeof args.suit_color === 'string' ? args.suit_color : undefined,
+          })
+          return {
+            content: [{ type: 'text', text: JSON.stringify(res, null, 2) }],
+          }
+        }
+
+        case 'hf_upload_asset': {
+          const res = this.hyperframes.uploadAsset({
+            projectId: String(args.project_id ?? ''),
+            name: String(args.name ?? ''),
+            base64: typeof args.base64 === 'string' ? args.base64 : undefined,
+            fromStagedName:
+              typeof args.from_staged_name === 'string'
+                ? args.from_staged_name
+                : undefined,
+            targetPath:
+              typeof args.target_path === 'string' ? args.target_path : undefined,
+          })
+          return {
+            content: [{ type: 'text', text: JSON.stringify(res, null, 2) }],
+          }
+        }
+
+        case 'hf_preview_frames': {
+          let rawTs = args.timestamps
+          if (typeof rawTs === 'string') {
+            try {
+              rawTs = JSON.parse(rawTs) as unknown
+            } catch {
+              rawTs = undefined
+            }
+          }
+          const timestamps = Array.isArray(rawTs)
+            ? rawTs.filter((n): n is number => typeof n === 'number')
+            : undefined
+          const count = typeof args.count === 'number' ? args.count : undefined
+          const res = await this.hyperframes.previewFrames(String(args.project_id ?? ''), {
+            timestamps,
+            count,
+          })
+          const content: McpContentBlock[] = [
+            {
+              type: 'text',
+              text: JSON.stringify(
+                {
+                  projectId: res.projectId,
+                  frameNames: res.frames.map((f) => f.name),
+                },
+                null,
+                2,
+              ),
+            },
+          ]
+          for (const frame of res.frames) {
+            content.push({
+              type: 'image',
+              data: frame.base64,
+              mimeType: frame.mimeType,
+            })
+          }
+          return { content }
+        }
+
+        case 'hf_render_video': {
+          const quality: HyperframesQuality =
+            args.quality === 'draft' ||
+            args.quality === 'high' ||
+            args.quality === 'standard'
+              ? args.quality
+              : 'standard'
+          const job = this.hyperframes.startRenderJob(String(args.project_id ?? ''), {
+            fps: typeof args.fps === 'number' ? args.fps : undefined,
+            width: typeof args.width === 'number' ? args.width : undefined,
+            height: typeof args.height === 'number' ? args.height : undefined,
+            quality,
+            outputName:
+              typeof args.output_name === 'string' ? args.output_name : undefined,
+          })
+          return {
+            content: [{ type: 'text', text: JSON.stringify(job, null, 2) }],
+          }
+        }
+
+        case 'hf_render_status': {
+          const job = this.hyperframes.getRenderJob(String(args.job_id ?? ''))
+          return {
+            content: [{ type: 'text', text: JSON.stringify(job, null, 2) }],
           }
         }
 

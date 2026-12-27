@@ -1,4 +1,6 @@
 import type {
+  HyperframesProjectInfo,
+  HyperframesRenderJobInfo,
   MusicFlowSummary,
   StagedAssetInfo,
   StudioProjectSummary,
@@ -33,6 +35,13 @@ export async function listStudioProjects(): Promise<StudioProjectSummary[]> {
     '/api/studio/projects',
   )
   return data.projects
+}
+
+export async function listHyperframesProjects(): Promise<{
+  projects: HyperframesProjectInfo[]
+  jobs: HyperframesRenderJobInfo[]
+}> {
+  return fetchJson('/api/studio/hyperframes/projects')
 }
 
 export async function previewStudioProject(
