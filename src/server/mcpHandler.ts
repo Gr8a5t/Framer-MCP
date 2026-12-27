@@ -128,19 +128,7 @@ export const MCP_TOOLS: ToolDefinition[] = [
           type: 'object',
           description:
             'Map of relative file paths within the project folder to UTF-8 text, data URLs, or { base64, mimeType } binary payloads.',
-          additionalProperties: {
-            oneOf: [
-              { type: 'string' },
-              {
-                type: 'object',
-                properties: {
-                  base64: { type: 'string', description: 'Base64 or data: URL content.' },
-                  mimeType: { type: 'string' },
-                },
-                required: ['base64'],
-              },
-            ],
-          },
+          additionalProperties: true,
         },
       },
       required: ['project_id', 'files'],
@@ -576,8 +564,15 @@ export class McpServerHandler {
 
         case 'lemo_save_ad_project': {
           const projectId = String(args.project_id ?? '')
-          const filesRaw = args.files
-          if (!filesRaw || typeof filesRaw !== 'object') {
+          let filesRaw = args.files
+          if (typeof filesRaw === 'string') {
+            try {
+              filesRaw = JSON.parse(filesRaw) as unknown
+            } catch {
+              throw new Error('files must be a JSON object mapping relative paths to file contents.')
+            }
+          }
+          if (!filesRaw || typeof filesRaw !== 'object' || Array.isArray(filesRaw)) {
             throw new Error('files must be a map of relative path -> content.')
           }
           const files: Record<string, ProjectFileInput> = {}
@@ -652,8 +647,16 @@ export class McpServerHandler {
 
         case 'lemo_generate_voiceover': {
           const projectId = String(args.project_id ?? '')
-          const lines = Array.isArray(args.lines)
-            ? (args.lines as VoiceoverLineInput[])
+          let rawLines = args.lines
+          if (typeof rawLines === 'string') {
+            try {
+              rawLines = JSON.parse(rawLines) as unknown
+            } catch {
+              rawLines = undefined
+            }
+          }
+          const lines = Array.isArray(rawLines)
+            ? (rawLines as VoiceoverLineInput[])
             : undefined
           const engine =
             args.engine === 'elevenlabs' ||
@@ -717,8 +720,16 @@ export class McpServerHandler {
 
         case 'lemo_preview_ad_frames': {
           const projectId = String(args.project_id ?? '')
-          const times = Array.isArray(args.times)
-            ? args.times.filter((n): n is number => typeof n === 'number')
+          let rawTimes = args.times
+          if (typeof rawTimes === 'string') {
+            try {
+              rawTimes = JSON.parse(rawTimes) as unknown
+            } catch {
+              rawTimes = undefined
+            }
+          }
+          const times = Array.isArray(rawTimes)
+            ? rawTimes.filter((n): n is number => typeof n === 'number')
             : undefined
           const range = typeof args.range === 'string' ? args.range : undefined
           const width = typeof args.width === 'number' ? args.width : 1280
@@ -859,9 +870,11 @@ export class McpServerHandler {
     if (urlPath === '/messages' && req.method === 'POST') {
       const sessionId = query.get('sessionId') ?? ''
       const sseRes = this.sseSessions.get(sessionId)
-      let payload: JsonRpcRequest
+      let payload: JsonRpcRequest | JsonRpcRequest[]
       try {
-        payload = JSON.parse(rawBody.toString('utf8')) as JsonRpcRequest
+        payload = JSON.parse(rawBody.toString('utf8')) as
+          | JsonRpcRequest
+          | JsonRpcRequest[]
       } catch {
         res.statusCode = 400
         res.setHeader('Content-Type', 'application/json')
@@ -869,19 +882,29 @@ export class McpServerHandler {
         return true
       }
 
+      const handlePayload = async () => {
+        if (Array.isArray(payload)) {
+          const responses = (
+            await Promise.all(payload.map((item) => this.handleJsonRpc(item)))
+          ).filter((r): r is JsonRpcResponse => r !== null)
+          return responses.length > 0 ? responses : null
+        }
+        return this.handleJsonRpc(payload)
+      }
+
       if (sseRes && !sseRes.writableEnded) {
         res.statusCode = 202
         res.setHeader('Content-Type', 'application/json')
         res.end(JSON.stringify({ accepted: true }))
-        void this.handleJsonRpc(payload).then((rpcResp) => {
-          if (rpcResp && !sseRes.writableEnded) {
+        void handlePayload().then((rpcResp) => {
+          if (rpcResp !== null && !sseRes.writableEnded) {
             sseRes.write(`event: message\ndata: ${JSON.stringify(rpcResp)}\n\n`)
           }
         })
         return true
       }
 
-      const rpcResp = await this.handleJsonRpc(payload)
+      const rpcResp = await handlePayload()
       res.statusCode = 202
       res.setHeader('Content-Type', 'application/json')
       res.end(JSON.stringify(rpcResp ?? { accepted: true }))
@@ -899,9 +922,18 @@ export class McpServerHandler {
 
       if (req.method === 'GET') {
         const accept = String(req.headers.accept ?? '')
+        if (typeof req.headers['mcp-session-id'] === 'string') {
+          res.setHeader('Mcp-Session-Id', req.headers['mcp-session-id'])
+        }
+        const protoVer =
+          typeof req.headers['mcp-protocol-version'] === 'string'
+            ? req.headers['mcp-protocol-version']
+            : '2025-03-26'
+        res.setHeader('MCP-Protocol-Version', protoVer)
         if (accept.includes('text/event-stream')) {
           const sse = this.openSseStream(req, res, ': streamable-http-connected\n\n')
           req.on('close', () => sse.stop())
+          res.on('close', () => sse.stop())
           return true
         }
 
@@ -946,8 +978,12 @@ export class McpServerHandler {
           typeof req.headers['mcp-session-id'] === 'string'
             ? req.headers['mcp-session-id']
             : crypto.randomUUID()
+        const protoVer =
+          typeof req.headers['mcp-protocol-version'] === 'string'
+            ? req.headers['mcp-protocol-version']
+            : '2025-03-26'
         res.setHeader('Mcp-Session-Id', sessionId)
-        res.setHeader('MCP-Protocol-Version', '2025-03-26')
+        res.setHeader('MCP-Protocol-Version', protoVer)
 
         const accept = String(req.headers.accept ?? '')
         const hasToolCall = Array.isArray(parsed)

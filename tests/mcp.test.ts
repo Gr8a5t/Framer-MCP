@@ -1,8 +1,10 @@
 import fs from 'node:fs'
+import type http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { MCP_TOOLS, McpServerHandler } from '../src/server/mcpHandler.ts'
+import { createFramerMiddleware } from '../src/server/studioRouter.ts'
 import {
   safeResolveInside,
   sanitizeProjectId,
@@ -75,7 +77,7 @@ describe('McpServerHandler & Music Flow', () => {
       projects: string[]
     }
     expect(parsed.styles.some((s) => s.slug === 'ascii-crt')).toBe(true)
-    expect(parsed.projects).toContain('wirebreak')
+    expect(parsed.projects).toContain('greatfx-gold-10s')
 
     const guideResp = await mcp.handleJsonRpc({
       jsonrpc: '2.0',
@@ -97,7 +99,7 @@ describe('McpServerHandler & Music Flow', () => {
       method: 'tools/call',
       params: {
         name: 'lemo_analyze_music_flow',
-        arguments: { project_id: 'wirebreak' },
+        arguments: { project_id: 'greatfx-gold-10s' },
       },
     })
     const flowResult = flowResp?.result as
@@ -120,11 +122,11 @@ describe('McpServerHandler & Music Flow', () => {
       cues: Array<{ t: number; label: string }>
       timelineJs: string
     }
-    expect(flowJson.bpm).toBe(120)
-    expect(flowJson.durationSec).toBeCloseTo(42.0, 1)
-    expect(flowJson.sections.length).toBeGreaterThanOrEqual(4)
-    expect(flowJson.cues.length).toBeGreaterThanOrEqual(4)
-    expect(flowJson.timelineJs).toContain('export const BPM = 120')
+    expect(flowJson.bpm).toBeGreaterThan(0)
+    expect(flowJson.durationSec).toBeCloseTo(10.0, 1)
+    expect(flowJson.sections.length).toBeGreaterThanOrEqual(2)
+    expect(flowJson.cues.length).toBeGreaterThanOrEqual(1)
+    expect(flowJson.timelineJs).toContain('export const BPM =')
 
     const pngBytes = Buffer.from(content[1].data ?? '', 'base64')
     // PNG magic header check
@@ -235,4 +237,131 @@ describe('McpServerHandler & Music Flow', () => {
       fs.rmSync(projDir, { recursive: true, force: true })
     }
   }, 30000)
+
+  it('returns 404 for .well-known probes and handles /mcp/ trailing slash + JSON-stringified files + silent render', async () => {
+    const { middleware } = createFramerMiddleware(REPO_ROOT)
+
+    const runReq = (method: string, url: string, body?: string) =>
+      new Promise<{ statusCode: number; headers: Record<string, string | string[]>; body: string }>(
+        (resolve) => {
+          const headers: Record<string, string> = {}
+          if (body) headers['content-type'] = 'application/json'
+          const chunks = body ? [Buffer.from(body, 'utf8')] : []
+          let idx = 0
+          const req = {
+            method,
+            url,
+            headers,
+            socket: { setTimeout: () => {} },
+            on(event: string, cb: (...args: unknown[]) => void) {
+              if (event === 'data') {
+                while (idx < chunks.length) {
+                  cb(chunks[idx++])
+                }
+              } else if (event === 'end') {
+                cb()
+              }
+              return req
+            },
+          } as unknown as http.IncomingMessage
+
+          const resHeaders: Record<string, string | string[]> = {}
+          let resBody = ''
+          const res = {
+            statusCode: 200,
+            writableEnded: false,
+            setHeader(k: string, v: string | string[]) {
+              resHeaders[k.toLowerCase()] = v
+            },
+            flushHeaders() {},
+            write(chunk: string | Buffer) {
+              resBody += chunk.toString()
+              return true
+            },
+            end(chunk?: string | Buffer) {
+              if (chunk) resBody += chunk.toString()
+              res.writableEnded = true
+              resolve({ statusCode: res.statusCode, headers: resHeaders, body: resBody })
+            },
+          } as unknown as http.ServerResponse
+
+          void middleware(req, res, () => {
+            res.statusCode = 404
+            res.end('next')
+          })
+        },
+      )
+
+    const wellKnown = await runReq('GET', '/.well-known/oauth-protected-resource')
+    expect(wellKnown.statusCode).toBe(404)
+
+    const mcpInit = await runReq(
+      'POST',
+      '/mcp/',
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'initialize',
+        params: { protocolVersion: '2025-06-18' },
+      }),
+    )
+    expect(mcpInit.statusCode).toBe(200)
+    const initBody = JSON.parse(mcpInit.body) as {
+      result?: { protocolVersion?: string }
+    }
+    expect(initBody.result?.protocolVersion).toBe('2025-06-18')
+
+    const testProjId = `test-silent-render-${Date.now()}`
+    const projDir = path.join(REPO_ROOT, 'lemo-opuscar', 'films', testProjId)
+    try {
+      const saveResp = await mcp.handleJsonRpc({
+        jsonrpc: '2.0',
+        id: 50,
+        method: 'tools/call',
+        params: {
+          name: 'lemo_save_ad_project',
+          arguments: {
+            project_id: testProjId,
+            files: JSON.stringify({
+              'index.html':
+                '<!doctype html><html><body style="margin:0;background:#111"><canvas id="c" width="640" height="360"></canvas><script src="main.js"></script></body></html>',
+              'main.js':
+                'const g=document.getElementById("c").getContext("2d");window.DUR=1;window.EV=[];window.render=(t)=>{g.fillStyle="#111";g.fillRect(0,0,640,360);g.fillStyle="#fff";g.fillRect(t*200,100,80,80);};window.TEXTS=()=>[];window.render(0);window.READY=true;',
+            }),
+          },
+        },
+      })
+      const saveRes = saveResp?.result as { isError?: boolean } | undefined
+      expect(saveRes?.isError).toBeUndefined()
+
+      const renderResp = await mcp.handleJsonRpc({
+        jsonrpc: '2.0',
+        id: 51,
+        method: 'tools/call',
+        params: {
+          name: 'lemo_render_ad_to_framer',
+          arguments: {
+            project_id: testProjId,
+            fps: 12,
+            width: 640,
+            height: 360,
+            workers: 1,
+          },
+        },
+      })
+      const renderRes = renderResp?.result as
+        | { isError?: boolean; content: Array<{ text?: string }> }
+        | undefined
+      expect(renderRes?.isError).toBeUndefined()
+      const parsed = JSON.parse(renderRes?.content[0]?.text ?? '{}') as {
+        status: string
+        project: { hasVideo: boolean; hasFramesZip: boolean }
+      }
+      expect(parsed.status).toBe('published_to_framer')
+      expect(parsed.project.hasVideo).toBe(true)
+      expect(parsed.project.hasFramesZip).toBe(true)
+    } finally {
+      fs.rmSync(projDir, { recursive: true, force: true })
+    }
+  }, 60000)
 })

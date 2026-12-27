@@ -470,6 +470,17 @@ export class StudioService {
     fs.rmSync(framesDir, { recursive: true, force: true })
     this.ensureDir(framesDir)
 
+    // Remove stale audio/flow from any previous staging run
+    for (const entry of fs.readdirSync(this.stagedDir)) {
+      if (
+        entry === 'staged_flow.json' ||
+        entry === 'staged_flow.png' ||
+        entry.startsWith('staged_audio')
+      ) {
+        fs.rmSync(path.join(this.stagedDir, entry), { force: true })
+      }
+    }
+
     for (let i = 0; i < payload.frames.length; i += 1) {
       const f = payload.frames[i]
       const cleanName = path.basename(f.name).replace(/[^a-zA-Z0-9._-]+/g, '_') || `frame_${i + 1}.jpg`
@@ -1069,10 +1080,11 @@ export class StudioService {
     fs.rmSync(stillDir, { recursive: true, force: true })
     this.ensureDir(stillDir)
 
-    const sizeArg =
-      options.width && options.height
-        ? `${options.width}x${options.height}`
-        : '1280x720'
+    const evenDim = (v: number | undefined, fallback: number) => {
+      const n = Math.max(16, Math.min(8192, Math.round(v ?? fallback)))
+      return n % 2 === 0 ? n : n - 1
+    }
+    const sizeArg = `${evenDim(options.width, 1280)}x${evenDim(options.height, 720)}`
 
     // Run events.mjs only if events.json is missing or stale
     const eventsJsonPath = path.join(projDir, 'events.json')
@@ -1230,11 +1242,15 @@ export class StudioService {
     logs: string
   }> {
     const projDir = this.requireProjectDir(safeId)
+    const evenDim = (v: number | undefined, fallback: number) => {
+      const n = Math.max(16, Math.min(8192, Math.round(v ?? fallback)))
+      return n % 2 === 0 ? n : n - 1
+    }
     const fps = Math.max(12, Math.min(60, Math.round(options.fps ?? 24)))
     const workers = Math.max(1, Math.min(4, Math.round(options.workers ?? 2)))
     const grain = Math.max(0, Math.min(10, options.grain ?? 0))
-    const width = options.width ?? 1920
-    const height = options.height ?? 1080
+    const width = evenDim(options.width, 1920)
+    const height = evenDim(options.height, 1080)
     const sizeArg = `${width}x${height}`
     const force = options.force === true
     const logs: string[] = []
@@ -1264,13 +1280,18 @@ export class StudioService {
     const outDir = path.join(projDir, 'out')
     this.ensureDir(outDir)
 
-    // 1. Reuse cached audio mix (and events/score/music_flow) unless force/skipAudioRebuild
-    if (!options.skipAudioRebuild) {
+    // 1. Reuse cached audio mix (and events/score/music_flow) if audio sources exist
+    const hasAudioPipeline =
+      fs.existsSync(path.join(projDir, 'music', 'score.py')) ||
+      fs.existsSync(path.join(projDir, 'mix.py')) ||
+      Boolean(this.findProjectAudioPath(projDir))
+
+    if (!options.skipAudioRebuild && hasAudioPipeline) {
       const audioRes = await this.renderAudioMix(safeId, { force })
       if (audioRes.logs) logs.push(audioRes.logs)
     } else if (fs.existsSync(path.join(projDir, 'index.html'))) {
       const eventsJson = path.join(projDir, 'events.json')
-      if (!this.isOutputFresh(eventsJson, sourceInputs.slice(0, 4))) {
+      if (force || !this.isOutputFresh(eventsJson, sourceInputs.slice(0, 4))) {
         const evRes = await this.runCommand(
           'node',
           ['core/render/events.mjs', `films/${safeId}`, '--size', sizeArg],
@@ -1564,7 +1585,9 @@ export class StudioService {
       hasFlowMap: fs.existsSync(flowPngPath),
       hasContactSheet: fs.existsSync(sheetPath),
       videoUrl: preferredMp4 ? `${baseUrl}/${encodeURIComponent(preferredMp4)}` : null,
-      audioMixUrl: audioRel ? `${baseUrl}/${audioRel}` : null,
+      audioMixUrl: audioRel
+        ? `${baseUrl}/${audioRel.split('/').map(encodeURIComponent).join('/')}`
+        : null,
       framesZipUrl: preferredZip ? `${baseUrl}/${encodeURIComponent(preferredZip)}` : null,
       srtUrl: preferredSrt ? `${baseUrl}/${encodeURIComponent(preferredSrt)}` : null,
       flowPngUrl: fs.existsSync(flowPngPath) ? `${baseUrl}/out/music_flow.png` : null,

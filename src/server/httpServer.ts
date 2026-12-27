@@ -103,6 +103,10 @@ const server = http.createServer((req, res) => {
   })
 })
 
+server.requestTimeout = 0
+server.headersTimeout = 60_000
+server.keepAliveTimeout = 65_000
+
 server.listen(port, '0.0.0.0', () => {
   console.log(`Framer server listening on http://0.0.0.0:${port}`)
 })

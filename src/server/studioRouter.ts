@@ -121,8 +121,16 @@ export function createFramerMiddleware(rootDir: string = process.cwd()) {
   ) => {
     const rawUrl = req.url ?? '/'
     const parsedUrl = new URL(rawUrl, 'http://localhost')
-    const urlPath = parsedUrl.pathname
+    const rawPath = parsedUrl.pathname
+    const urlPath = rawPath.length > 1 ? rawPath.replace(/\/+$/, '') : rawPath
     const query = parsedUrl.searchParams
+
+    // Ensure OAuth/OIDC discovery probes return 404 instead of SPA index.html
+    if (urlPath.startsWith('/.well-known/')) {
+      res.setHeader('Access-Control-Allow-Origin', '*')
+      sendJson(res, 404, { error: 'Not Found' })
+      return
+    }
 
     const isMcpPath =
       urlPath === '/mcp' || urlPath === '/sse' || urlPath === '/messages'
