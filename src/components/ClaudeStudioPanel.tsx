@@ -22,6 +22,7 @@ import {
   fetchFileFromUrl,
   getTunnelStatus,
   getVoiceStatus,
+  listHyperframesProjects,
   listStagedAssets,
   listStudioProjects,
   previewStudioProject,
@@ -33,6 +34,8 @@ import {
   stopTunnel,
 } from '../lib/studioApi'
 import type {
+  HyperframesProjectInfo,
+  HyperframesRenderJobInfo,
   MusicFlowSummary,
   StagedAssetInfo,
   StudioProjectSummary,
@@ -91,12 +94,19 @@ export function ClaudeStudioPanel({
   const [elevenlabsKeyInput, setElevenlabsKeyInput] = useState('')
   const [isSavingKey, setIsSavingKey] = useState(false)
   const [voiceKeyError, setVoiceKeyError] = useState<string | null>(null)
+  const [hfProjects, setHfProjects] = useState<HyperframesProjectInfo[]>([])
+  const [hfJobs, setHfJobs] = useState<HyperframesRenderJobInfo[]>([])
 
   const refreshProjects = useCallback(async (quiet = false) => {
     if (!quiet) setIsLoadingProjects(true)
     try {
-      const list = await listStudioProjects()
+      const [list, hf] = await Promise.all([
+        listStudioProjects(),
+        listHyperframesProjects().catch(() => ({ projects: [], jobs: [] })),
+      ])
       setProjects(list)
+      setHfProjects(hf.projects)
+      setHfJobs(hf.jobs)
       setSelectedId((prev) => {
         if (prev && list.some((p) => p.id === prev)) return prev
         return list[0]?.id ?? null
@@ -144,6 +154,14 @@ export function ClaudeStudioPanel({
     void getVoiceStatus()
       .then((status) => {
         if (active) setVoiceStatus(status)
+      })
+      .catch(() => null)
+    void listHyperframesProjects()
+      .then((hf) => {
+        if (active) {
+          setHfProjects(hf.projects)
+          setHfJobs(hf.jobs)
+        }
       })
       .catch(() => null)
     const timer = window.setInterval(() => {
@@ -985,6 +1003,80 @@ export function ClaudeStudioPanel({
           </div>
         )}
       </section>
+
+      {hfProjects.length > 0 || hfJobs.length > 0 ? (
+        <section className="studio-card">
+          <div className="card-header">
+            <div className="card-heading-group">
+              <Film size={18} className="accent-icon" />
+              <div>
+                <h2 className="card-title">HyperFrames Compositions</h2>
+                <p className="card-subtitle">
+                  HTML-to-video compositions &amp; character rig renders created via{' '}
+                  <code>hf_*</code> MCP tools.
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <div className="controls-stack">
+            {hfJobs
+              .filter((j) => j.status === 'queued' || j.status === 'rendering')
+              .map((job) => (
+                <div key={job.jobId} className="alert-banner is-info">
+                  <RefreshCw size={14} className="spin-icon" />
+                  Rendering <strong>{job.projectId}</strong> ({job.progress}% — {job.stage})
+                </div>
+              ))}
+
+            {hfProjects.map((proj) => (
+              <div key={proj.id} className="flow-section-card">
+                <div className="flow-section-top">
+                  <span className="meta-filename">{proj.title}</span>
+                  <div className="spec-row">
+                    {proj.hasRig ? <span className="spec-chip">Character Rig</span> : null}
+                    {proj.durationSec ? (
+                      <span className="spec-chip">{proj.durationSec}s</span>
+                    ) : null}
+                    {proj.width && proj.height ? (
+                      <span className="spec-chip">
+                        {proj.width}×{proj.height}
+                      </span>
+                    ) : null}
+                  </div>
+                </div>
+                {proj.latestMp4Url ? (
+                  <div className="controls-stack">
+                    <div className="video-stage is-output">
+                      <video
+                        key={proj.latestMp4Url}
+                        src={proj.latestMp4Url}
+                        controls
+                        playsInline
+                        className="video-player"
+                      />
+                    </div>
+                    <div className="download-bar">
+                      <a
+                        className="btn btn-primary btn-sm"
+                        href={`${proj.latestMp4Url}?download=1`}
+                        download
+                      >
+                        <Download size={14} />
+                        Download MP4
+                      </a>
+                    </div>
+                  </div>
+                ) : (
+                  <p className="control-hint">
+                    No MP4 rendered yet — ask Claude to run <code>hf_render_video</code>.
+                  </p>
+                )}
+              </div>
+            ))}
+          </div>
+        </section>
+      ) : null}
     </div>
   )
 }

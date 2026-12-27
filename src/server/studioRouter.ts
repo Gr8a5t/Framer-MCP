@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import type http from 'node:http'
 import path from 'node:path'
+import { HyperframesService } from './hyperframesService.ts'
 import { McpServerHandler } from './mcpHandler.ts'
 import {
   type StagedAssetPayload,
@@ -112,7 +113,8 @@ async function readRequestBody(req: http.IncomingMessage): Promise<Buffer> {
 
 export function createFramerMiddleware(rootDir: string = process.cwd()) {
   const studio = new StudioService(rootDir)
-  const mcp = new McpServerHandler(studio)
+  const hyperframes = new HyperframesService(rootDir)
+  const mcp = new McpServerHandler(studio, hyperframes)
 
   const middleware = async (
     req: http.IncomingMessage,
@@ -375,6 +377,34 @@ export function createFramerMiddleware(rootDir: string = process.cwd()) {
         return
       }
 
+      // HyperFrames REST API
+      if (urlPath === '/api/studio/hyperframes/projects' && req.method === 'GET') {
+        sendJson(res, 200, {
+          projects: hyperframes.listProjects(),
+          jobs: hyperframes.listRenderJobs(),
+        })
+        return
+      }
+
+      const hfJobMatch = /^\/api\/studio\/hyperframes\/jobs\/([^/]+)$/.exec(urlPath)
+      if (hfJobMatch && req.method === 'GET') {
+        const jobId = decodeURIComponent(hfJobMatch[1])
+        sendJson(res, 200, { job: hyperframes.getRenderJob(jobId) })
+        return
+      }
+
+      const hfFileMatch = /^\/api\/studio\/hyperframes\/projects\/([^/]+)\/files\/(.+)$/.exec(
+        urlPath,
+      )
+      if (hfFileMatch && req.method === 'GET') {
+        const projectId = decodeURIComponent(hfFileMatch[1])
+        const relPath = decodeURIComponent(hfFileMatch[2])
+        const absPath = hyperframes.resolveProjectFilePath(projectId, relPath)
+        const isDownload = query.get('download') === '1'
+        serveFileWithRange(req, res, absPath, isDownload)
+        return
+      }
+
       sendJson(res, 404, { error: `Unknown studio endpoint: ${urlPath}` })
     } catch (error) {
       sendJson(res, 500, {
@@ -383,6 +413,6 @@ export function createFramerMiddleware(rootDir: string = process.cwd()) {
     }
   }
 
-  return { studio, mcp, middleware }
+  return { studio, hyperframes, mcp, middleware }
 }
 
