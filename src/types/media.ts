@@ -209,3 +209,17 @@ export interface HyperframesRenderJobInfo {
   completedAt: string | null
 }
 
+export interface ImageGenStatus {
+  hasEnvKey: boolean
+  hasStoredKey: boolean
+  ready: boolean
+}
+
+export interface GeneratedImageInfo {
+  filename: string
+  mimeType: string
+  bytes: number
+  apiUrl: string
+  base64: string
+}
+
