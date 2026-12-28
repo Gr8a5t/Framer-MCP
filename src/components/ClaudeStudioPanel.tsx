@@ -20,6 +20,8 @@ import { formatDuration, formatErrorMessage } from '../lib/format'
 import {
   analyzeAudioTrack,
   fetchFileFromUrl,
+  generateFluxImage,
+  getImageGenStatus,
   getTunnelStatus,
   getVoiceStatus,
   listHyperframesProjects,
@@ -29,13 +31,16 @@ import {
   renderStudioAudio,
   renderStudioVideo,
   saveElevenlabsKey,
+  saveNvidiaKey,
   stageFilesToMcp,
   startTunnel,
   stopTunnel,
 } from '../lib/studioApi'
 import type {
+  GeneratedImageInfo,
   HyperframesProjectInfo,
   HyperframesRenderJobInfo,
+  ImageGenStatus,
   MusicFlowSummary,
   StagedAssetInfo,
   StudioProjectSummary,
@@ -96,6 +101,13 @@ export function ClaudeStudioPanel({
   const [voiceKeyError, setVoiceKeyError] = useState<string | null>(null)
   const [hfProjects, setHfProjects] = useState<HyperframesProjectInfo[]>([])
   const [hfJobs, setHfJobs] = useState<HyperframesRenderJobInfo[]>([])
+  const [imageGenStatus, setImageGenStatus] = useState<ImageGenStatus | null>(null)
+  const [nvidiaKeyInput, setNvidiaKeyInput] = useState('')
+  const [isSavingNvidiaKey, setIsSavingNvidiaKey] = useState(false)
+  const [imagePrompt, setImagePrompt] = useState('')
+  const [isGeneratingImage, setIsGeneratingImage] = useState(false)
+  const [imageGenError, setImageGenError] = useState<string | null>(null)
+  const [generatedImage, setGeneratedImage] = useState<GeneratedImageInfo | null>(null)
 
   const refreshProjects = useCallback(async (quiet = false) => {
     if (!quiet) setIsLoadingProjects(true)
@@ -162,6 +174,11 @@ export function ClaudeStudioPanel({
           setHfProjects(hf.projects)
           setHfJobs(hf.jobs)
         }
+      })
+      .catch(() => null)
+    void getImageGenStatus()
+      .then((st) => {
+        if (active) setImageGenStatus(st)
       })
       .catch(() => null)
     const timer = window.setInterval(() => {
@@ -253,6 +270,42 @@ export function ClaudeStudioPanel({
       setVoiceKeyError(formatErrorMessage(error, 'Could not save ElevenLabs key.'))
     } finally {
       setIsSavingKey(false)
+    }
+  }
+
+  const handleSaveNvidiaKey = async () => {
+    const key = nvidiaKeyInput.trim()
+    if (!key) return
+    setImageGenError(null)
+    setIsSavingNvidiaKey(true)
+    try {
+      await saveNvidiaKey(key)
+      setNvidiaKeyInput('')
+      setImageGenStatus(await getImageGenStatus())
+      setStudioNotice('NVIDIA API key saved on the server for Flux image generation.')
+    } catch (error) {
+      setImageGenError(formatErrorMessage(error, 'Could not save NVIDIA API key.'))
+    } finally {
+      setIsSavingNvidiaKey(false)
+    }
+  }
+
+  const handleGenerateImage = async () => {
+    const prompt = imagePrompt.trim()
+    if (!prompt) return
+    setImageGenError(null)
+    setIsGeneratingImage(true)
+    try {
+      const img = await generateFluxImage({ prompt, width: 1024, height: 1024, steps: 28 })
+      setGeneratedImage(img)
+      setStagedAssets(await listStagedAssets())
+      setStudioNotice(
+        `Generated "${img.filename}" and staged it for Claude (framer_get_staged_media / lemo_import_staged_asset / hf_upload_asset).`,
+      )
+    } catch (error) {
+      setImageGenError(formatErrorMessage(error, 'Image generation failed.'))
+    } finally {
+      setIsGeneratingImage(false)
     }
   }
 
@@ -685,6 +738,100 @@ export function ClaudeStudioPanel({
             variable on Render. Saving here writes{' '}
             <code>.framer-workspace/elevenlabs_key.txt</code>, which is gitignored.
           </p>
+        </div>
+      </section>
+
+      <section className="studio-card">
+        <div className="card-header">
+          <div className="card-heading-group">
+            <Sparkles size={18} className="accent-icon" />
+            <div>
+              <h2 className="card-title">AI Image Generator (NVIDIA Flux)</h2>
+              <p className="card-subtitle">
+                Generate images via <code>flux-3-image-klein</code> into Framer staged
+                assets (also available to Claude via <code>framer_generate_image</code>).
+              </p>
+            </div>
+          </div>
+          {imageGenStatus?.ready ? (
+            <span className="status-pill is-ready">
+              <span className="status-dot is-success" />
+              Flux Ready
+            </span>
+          ) : (
+            <span className="status-pill">
+              <span className="status-dot" />
+              Key Needed
+            </span>
+          )}
+        </div>
+
+        <div className="controls-stack">
+          {!imageGenStatus?.ready ? (
+            <div className="inline-input-row">
+              <input
+                type="password"
+                className="text-input-wide"
+                placeholder="nvapi-..."
+                value={nvidiaKeyInput}
+                onChange={(e) => setNvidiaKeyInput(e.target.value)}
+                autoComplete="off"
+              />
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                disabled={isSavingNvidiaKey || !nvidiaKeyInput.trim()}
+                onClick={() => void handleSaveNvidiaKey()}
+              >
+                {isSavingNvidiaKey ? 'Saving…' : 'Save NVIDIA Key'}
+              </button>
+            </div>
+          ) : null}
+
+          <div className="inline-input-row">
+            <input
+              type="text"
+              className="text-input-wide"
+              placeholder="Describe an image to generate (1024x1024)…"
+              value={imagePrompt}
+              onChange={(e) => setImagePrompt(e.target.value)}
+            />
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              disabled={isGeneratingImage || !imagePrompt.trim()}
+              onClick={() => void handleGenerateImage()}
+            >
+              <Wand2 size={14} />
+              {isGeneratingImage ? 'Generating…' : 'Generate Image'}
+            </button>
+          </div>
+
+          {imageGenError ? (
+            <div className="alert-banner is-error">{imageGenError}</div>
+          ) : null}
+
+          {generatedImage ? (
+            <div className="controls-stack">
+              <div className="flow-image-frame">
+                <img
+                  src={generatedImage.apiUrl}
+                  alt={generatedImage.filename}
+                  className="flow-spectrogram-img"
+                />
+              </div>
+              <div className="download-bar">
+                <a
+                  className="btn btn-secondary btn-sm"
+                  href={`${generatedImage.apiUrl}?download=1`}
+                  download
+                >
+                  <Download size={14} />
+                  Download {generatedImage.filename}
+                </a>
+              </div>
+            </div>
+          ) : null}
         </div>
       </section>
 

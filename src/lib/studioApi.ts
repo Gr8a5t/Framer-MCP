@@ -1,6 +1,8 @@
 import type {
+  GeneratedImageInfo,
   HyperframesProjectInfo,
   HyperframesRenderJobInfo,
+  ImageGenStatus,
   MusicFlowSummary,
   StagedAssetInfo,
   StudioProjectSummary,
@@ -181,6 +183,32 @@ export async function saveElevenlabsKey(
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ apiKey }),
+  })
+}
+
+export async function getImageGenStatus(): Promise<ImageGenStatus> {
+  return fetchJson('/api/studio/image-gen-status')
+}
+
+export async function saveNvidiaKey(apiKey: string): Promise<{ ok: boolean }> {
+  return fetchJson('/api/studio/nvidia-key', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ apiKey }),
+  })
+}
+
+export async function generateFluxImage(params: {
+  prompt: string
+  width?: number
+  height?: number
+  steps?: number
+  filename?: string
+}): Promise<GeneratedImageInfo> {
+  return fetchJson('/api/studio/generate-image', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
   })
 }
 

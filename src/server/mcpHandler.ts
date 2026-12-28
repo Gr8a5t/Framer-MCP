@@ -4,6 +4,7 @@ import type http from 'node:http'
 import path from 'node:path'
 import { HyperframesService, type HyperframesQuality } from './hyperframesService.ts'
 import { VALID_RIG_MOVES } from './hyperframesRig.ts'
+import { ImageGenService, type ImageGenTarget } from './imageGenService.ts'
 import {
   StudioService,
   mimeTypeForName,
@@ -432,16 +433,52 @@ export const MCP_TOOLS: ToolDefinition[] = [
       required: ['job_id'],
     },
   },
+  {
+    name: 'framer_generate_image',
+    description:
+      'Generate an image using NVIDIA Flux (flux-3-image-klein) and save it directly into Framer staged assets, a HyperFrames project, or a Lemo-Opuscar project. Returns the generated image so you can inspect it visually.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        prompt: { type: 'string', description: 'Detailed image generation prompt.' },
+        width: { type: 'number', description: 'Even width 256-2048 (default 1024).' },
+        height: { type: 'number', description: 'Even height 256-2048 (default 1024).' },
+        steps: { type: 'number', description: 'Diffusion steps 1-50 (default 28).' },
+        image: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Optional reference images (data:image/...;base64,... URLs or staged asset filenames).',
+        },
+        filename: { type: 'string', description: 'Optional output filename (e.g. "hero-bg.jpg").' },
+        target: {
+          type: 'string',
+          enum: ['staged', 'hyperframes', 'lemo'],
+          description: 'Where to save the image: "staged" (default), "hyperframes", or "lemo".',
+        },
+        project_id: {
+          type: 'string',
+          description: 'Required when target is "hyperframes" or "lemo".',
+        },
+      },
+      required: ['prompt'],
+    },
+  },
 ]
 
 export class McpServerHandler {
   private readonly studio: StudioService
   private readonly hyperframes: HyperframesService
+  private readonly imageGen: ImageGenService
   private readonly sseSessions = new Map<string, http.ServerResponse>()
 
-  constructor(studio: StudioService, hyperframes?: HyperframesService) {
+  constructor(
+    studio: StudioService,
+    hyperframes?: HyperframesService,
+    imageGen?: ImageGenService,
+  ) {
     this.studio = studio
     this.hyperframes = hyperframes ?? new HyperframesService(studio.rootDir)
+    this.imageGen = imageGen ?? new ImageGenService(studio.rootDir)
   }
 
   async handleJsonRpc(req: JsonRpcRequest): Promise<JsonRpcResponse | null> {
@@ -1100,6 +1137,51 @@ export class McpServerHandler {
           const job = this.hyperframes.getRenderJob(String(args.job_id ?? ''))
           return {
             content: [{ type: 'text', text: JSON.stringify(job, null, 2) }],
+          }
+        }
+
+        case 'framer_generate_image': {
+          const target: ImageGenTarget =
+            args.target === 'hyperframes' || args.target === 'lemo'
+              ? args.target
+              : 'staged'
+          const res = await this.imageGen.generateImage({
+            prompt: String(args.prompt ?? ''),
+            width: typeof args.width === 'number' ? args.width : undefined,
+            height: typeof args.height === 'number' ? args.height : undefined,
+            steps: typeof args.steps === 'number' ? args.steps : undefined,
+            image: Array.isArray(args.image)
+              ? args.image.map((x) => String(x))
+              : undefined,
+            filename: typeof args.filename === 'string' ? args.filename : undefined,
+            target,
+            projectId:
+              typeof args.project_id === 'string' ? args.project_id : undefined,
+          })
+          return {
+            content: [
+              {
+                type: 'text',
+                text: JSON.stringify(
+                  {
+                    filename: res.filename,
+                    target: res.target,
+                    projectId: res.projectId,
+                    targetPath: res.targetPath,
+                    mimeType: res.mimeType,
+                    bytes: res.bytes,
+                    apiUrl: res.apiUrl,
+                  },
+                  null,
+                  2,
+                ),
+              },
+              {
+                type: 'image',
+                data: res.base64,
+                mimeType: res.mimeType,
+              },
+            ],
           }
         }
 

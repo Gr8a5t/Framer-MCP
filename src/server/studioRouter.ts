@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import type http from 'node:http'
 import path from 'node:path'
 import { HyperframesService } from './hyperframesService.ts'
+import { ImageGenService, type ImageGenTarget } from './imageGenService.ts'
 import { McpServerHandler } from './mcpHandler.ts'
 import {
   type StagedAssetPayload,
@@ -114,7 +115,8 @@ async function readRequestBody(req: http.IncomingMessage): Promise<Buffer> {
 export function createFramerMiddleware(rootDir: string = process.cwd()) {
   const studio = new StudioService(rootDir)
   const hyperframes = new HyperframesService(rootDir)
-  const mcp = new McpServerHandler(studio, hyperframes)
+  const imageGen = new ImageGenService(rootDir)
+  const mcp = new McpServerHandler(studio, hyperframes, imageGen)
 
   const middleware = async (
     req: http.IncomingMessage,
@@ -226,6 +228,41 @@ export function createFramerMiddleware(rootDir: string = process.cwd()) {
           mode: 0o600,
         })
         sendJson(res, 200, { ok: true })
+        return
+      }
+
+      if (urlPath === '/api/studio/image-gen-status' && req.method === 'GET') {
+        sendJson(res, 200, imageGen.getKeyStatus())
+        return
+      }
+
+      if (urlPath === '/api/studio/nvidia-key' && req.method === 'POST') {
+        const payload = JSON.parse(body.toString('utf8')) as { apiKey?: string }
+        imageGen.saveApiKey(payload.apiKey ?? '')
+        sendJson(res, 200, { ok: true })
+        return
+      }
+
+      if (urlPath === '/api/studio/generate-image' && req.method === 'POST') {
+        const payload = JSON.parse(body.toString('utf8')) as {
+          prompt?: string
+          width?: number
+          height?: number
+          steps?: number
+          filename?: string
+          target?: ImageGenTarget
+          projectId?: string
+        }
+        const generated = await imageGen.generateImage({
+          prompt: payload.prompt ?? '',
+          width: payload.width,
+          height: payload.height,
+          steps: payload.steps,
+          filename: payload.filename,
+          target: payload.target,
+          projectId: payload.projectId,
+        })
+        sendJson(res, 200, generated)
         return
       }
 
@@ -413,6 +450,6 @@ export function createFramerMiddleware(rootDir: string = process.cwd()) {
     }
   }
 
-  return { studio, hyperframes, mcp, middleware }
+  return { studio, hyperframes, imageGen, mcp, middleware }
 }
 
